@@ -9,7 +9,7 @@ from typing import Final, cast
 STRINGS: Final[dict[str, object]] = {
     # App
     "APP_NAME": "Image Sequencer",
-    "APP_VERSION": "1.1.0",
+    "APP_VERSION": "1.1.1",
     "APP_LICENSE": "Mozilla Public License 2.0",
     "APP_AUTHOR": "Mark W. Datysgeld",
     "APP_AUTHOR_URL": "https://linkedin.com/in/markwd/",

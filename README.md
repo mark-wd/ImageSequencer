@@ -18,7 +18,7 @@ You can also scan subfolders, switch thumbnail sizes, show video files for refer
 
 ## Get started
 
-**Windows:** extract the packaged build and run `ImageSequencer.exe`. No Python installation needed. Windows is the main supported platform; running from source on macOS and Linux is supported on a best effort basis.
+**Windows:** download `ImageSequencer-windows.zip` from the [latest release](../../releases/latest), extract it, and run `ImageSequencer.exe`. No Python installation needed. Windows is the main supported platform; running from source on macOS and Linux is supported on a best effort basis.
 
 1. Drop a folder into the app or click **Load Folder**.
 2. Move images from **Discovered** to **Sequence** and arrange them. Use sorting or cleanup whenever you need it.
@@ -46,7 +46,7 @@ Run the tests:
 python -m unittest discover -s tests
 ```
 
-Build the Windows app in a fresh virtual environment:
+Build the Windows app in a fresh virtual environment with 64-bit Python 3.11 or newer:
 
 ```bat
 python -m pip install --require-hashes --only-binary=:all: -r main/requirements-build.txt
@@ -54,6 +54,8 @@ python -m PyInstaller --noconfirm --clean --windowed --name ImageSequencer --ico
 ```
 
 The app is built into `dist\ImageSequencer\`. Distribute that whole folder.
+
+GitHub Actions runs the tests and the same build on every push. Pushing a version tag such as `v1.1.1` also publishes the zipped build as a GitHub release.
 
 Settings and `startup-error.log` are stored in `%LOCALAPPDATA%\ImageSequencer\` on Windows, `~/Library/Application Support/ImageSequencer/` on macOS, and `${XDG_CONFIG_HOME:-~/.config}/ImageSequencer/` on Linux.
 

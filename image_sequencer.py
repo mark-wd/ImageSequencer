@@ -65,14 +65,16 @@ def run() -> int:
             message += f"\n\nA startup error log was written to:\n{log_path}"
         else:
             message += "\n\nThe error log could not be written."
-        if sys.platform.startswith("win"):
-            message += (
-                "\n\nYou can also launch ImageSequencer.bat to troubleshoot with a visible console."
-            )
-        else:
-            message += (
-                "\n\nYou can also launch the app from a terminal with: python image_sequencer.py"
-            )
+        # Packaged builds ship without the source launchers, so only the log is offered there.
+        if not getattr(sys, "frozen", False):
+            if sys.platform.startswith("win"):
+                message += (
+                    "\n\nYou can also launch ImageSequencer.bat to troubleshoot with a visible console."
+                )
+            else:
+                message += (
+                    "\n\nYou can also launch the app from a terminal with: python image_sequencer.py"
+                )
         _show_startup_error_dialog(message)
         return 1
 

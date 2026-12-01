@@ -1,4 +1,4 @@
-"""Main window for Image Sequencer v1.0.0 workflow."""
+"""Main window for the Image Sequencer workflow."""
 
 from __future__ import annotations
 
