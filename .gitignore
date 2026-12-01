@@ -1,0 +1,28 @@
+# Python basics
+**/__pycache__/
+**/apicache/
+**/*.pyc
+**/*.log
+.pytest_cache/
+.coverage*
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Software-specific
+config.json
+build/
+dist/
+*.spec
+
+# Local editor and assistant settings
+.vscode
+.claude/
+.codex/
+*.code-workspace

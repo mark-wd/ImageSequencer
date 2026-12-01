@@ -1,0 +1,70 @@
+name: Build Windows Binary
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r main/requirements-build.txt
+
+      - name: Validate source tree
+        shell: pwsh
+        run: |
+          python -m compileall image_sequencer.py main
+
+      - name: Run tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m unittest discover -s tests
+
+      - name: Build PyInstaller bundle
+        shell: pwsh
+        run: |
+          pyinstaller `
+            --noconfirm `
+            --clean `
+            --windowed `
+            --name ImageSequencer `
+            --icon main/ui/assets/app-icon.ico `
+            --add-data "main/ui/assets:main/ui/assets" `
+            --hidden-import send2trash `
+            image_sequencer.py
+
+      - name: Archive Windows bundle
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\ImageSequencer -DestinationPath dist\ImageSequencer-windows.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ImageSequencer-windows
+          path: dist/ImageSequencer-windows.zip
+          if-no-files-found: error
