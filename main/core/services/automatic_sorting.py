@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import heapq
 import math
@@ -95,6 +95,10 @@ MIN_COLOR_IDENTITY_SPLIT_MEMBERS = 8
 # How many of the closest color matches among pictures of recognized people have to agree
 # before a picture in which nobody was recognized is counted as showing the same people.
 CAST_ADOPTION_MATCHES = 3
+# Minimum fraction of frames with a usable face-based tone measurement.
+MIN_FACE_TONE_SAMPLE_FRACTION = 0.5
+# Apply the tone cue only when the readings still vary after trimming both tails.
+MIN_GROUP_TONE_SPREAD = 0.25
 
 REASON_VISUAL_CONTINUITY = "arranged for visual continuity"
 REASON_SUBJECT_MOVEMENT = "ordered along the subject's movement"
@@ -269,14 +273,16 @@ def suggest_image_groups(
         # People stay put while the photographer moves on to the next of them, so their
         # scenes are split by who is in the picture instead of being chained into progressions.
         people = recognize_people(faces, checkpoint=lambda: _raise_if_cancelled(cancel_callback))
+        face_tone_share = _face_tone_share_by_picture(faces)
         for runs, shared_reasons in _people_groups(
             [sorted(group) for group in groups_by_index],
             people,
             features,
             cancel_callback,
         ):
-            ordered_group: list[int] = []
+            ordered_runs: list[list[int]] = []
             ordering_reasons = list(shared_reasons)
+            group_face_tone_share = _group_face_tone_share([index for run in runs for index in run], face_tone_share)
             for run in runs:
                 # A portrait series can move between close-ups and wide shots while retaining its palette.
                 run_scores: _PairScores | _ColorIdentityPairScores = pair_scores
@@ -288,12 +294,20 @@ def suggest_image_groups(
                     use_capture_context=normalized_options.use_capture_context,
                     cancel_callback=cancel_callback,
                     pair_scores=run_scores,
+                    face_tone_share=group_face_tone_share,
                 )
-                ordered_group.extend(ordered_run)
+                ordered_runs.append(ordered_run)
                 ordering_reasons.extend(
                     reason for reason in run_reasons if reason not in ordering_reasons
                 )
-            suggest(ordered_group, ordering_reasons)
+            runs_by_tone = None
+            if group_face_tone_share:
+                runs_by_tone = _runs_by_face_tone_share(ordered_runs, group_face_tone_share)
+            if runs_by_tone is not None:
+                ordered_runs = runs_by_tone
+                if REASON_TONE_PROGRESSION not in ordering_reasons:
+                    ordering_reasons.append(REASON_TONE_PROGRESSION)
+            suggest([index for run in ordered_runs for index in run], ordering_reasons)
     else:
         visual_paths = [
             _order_group_indices(
@@ -852,6 +866,7 @@ def _arrange_group(
     pair_scores: _PairScores | None = None,
     visual_path: list[int] | None = None,
     use_subject_appearance: bool = True,
+    face_tone_share: dict[int, float] | None = None,
 ) -> tuple[list[int], tuple[str, ...]]:
     """Order a fixed group and report why, without changing its membership.
 
@@ -859,6 +874,7 @@ def _arrange_group(
 
     Supply *indices* in discovery order. Pass *visual_path* to reuse a previously computed path.
     With *use_subject_appearance* disabled, only movement and visual continuity guide the order.
+    Face-based readings override the group estimate, including for frames with a missing reading.
     """
     if pair_scores is None:
         pair_scores = _PairScores(features, use_capture_context=use_capture_context, memoize=False)
@@ -880,11 +896,21 @@ def _arrange_group(
             features,
             use_capture_context=use_capture_context,
             use_tone_share=use_subject_appearance,
+            face_tone_share=face_tone_share,
+            pair_scores=pair_scores,
         )
 
     if visual_path is None:
         visual_path = visual_path_of(indices)
     subjects = _observe_subjects(indices, features, cancel_callback)
+    if face_tone_share is not None:
+        subjects = {
+            index: replace(
+                subjects.get(index, SubjectObservation()),
+                tone_share=face_tone_share.get(index),
+            )
+            for index in indices
+        }
     blocks = [indices]
     if use_subject_appearance:
         blocks = _subject_color_blocks(indices, subjects, cancel_callback)
@@ -1010,11 +1036,10 @@ def _people_groups(
 ) -> list[tuple[list[list[int]], tuple[str, ...]]]:
     """Plan the groups of a shoot of people, each as runs to arrange one after another.
 
-    Group recurring subjects across locations, then split by scene and palette. Group the remaining frames by color within each scene.
+    Group recurring subjects across locations, then split by palette. Group the remaining frames by color within each scene.
     """
     cast_blocks = _cast_blocks(people, cancel_callback)
     block_of = {index: number for number, block in enumerate(cast_blocks) for index in block}
-    scene_of = {index: number for number, scene in enumerate(scenes) for index in scene}
     leftovers: list[list[int]] = []
     for scene in scenes:
         adopted = _adopt_into_casts(scene, block_of, features, cancel_callback)
@@ -1026,14 +1051,7 @@ def _people_groups(
 
     plans: list[tuple[list[list[int]], tuple[str, ...]]] = []
     for block in cast_blocks:
-        by_scene: dict[int, list[int]] = {}
-        for index in sorted(block):
-            by_scene.setdefault(scene_of.get(index, len(scenes)), []).append(index)
-        runs = [
-            run
-            for scene_number in sorted(by_scene)
-            for run in _color_identity_blocks(by_scene[scene_number], features, cancel_callback)
-        ]
+        runs = _color_identity_blocks(sorted(block), features, cancel_callback)
         if len(runs) > 1:
             plans.append((runs, (REASON_SAME_PEOPLE, REASON_SUBJECT_COLORS)))
         else:
@@ -1299,6 +1317,8 @@ def _order_block(
     *,
     use_capture_context: bool,
     use_tone_share: bool = True,
+    face_tone_share: dict[int, float] | None = None,
+    pair_scores: _PairScores | None = None,
 ) -> tuple[list[int], str | None]:
     """Order one block along a subject axis when one is clear, else along *visual_path*."""
     if len(block) >= 3 and subjects:
@@ -1309,7 +1329,11 @@ def _order_block(
                 _orient_group_path(ordered, features, use_capture_context=use_capture_context),
                 REASON_SUBJECT_MOVEMENT,
             )
-        tone_share = _tone_share_axis(block, subjects) if use_tone_share else None
+        tone_share = None
+        if use_tone_share and face_tone_share is not None and pair_scores is not None:
+            tone_share = _face_tone_share_axis(block, face_tone_share, pair_scores)
+        elif use_tone_share:
+            tone_share = _tone_share_axis(block, subjects)
         if tone_share is not None:
             return sorted(block, key=lambda index: (tone_share[index], index)), REASON_TONE_PROGRESSION
     return visual_path, (REASON_VISUAL_CONTINUITY if visual_path != block else None)
@@ -1382,6 +1406,79 @@ def _tone_share_axis(
     ):
         return None
     return dict(zip(block, tone_shares))
+
+
+def _face_tone_share_by_picture(faces: Sequence[Sequence[FaceDescription]]) -> dict[int, float]:
+    """Collect the tone share measured relative to the largest face in each frame."""
+    readings: dict[int, float] = {}
+    for index, described in enumerate(faces):
+        if described:
+            reading = max(described, key=lambda face: face.size).face_tone_share
+            if reading is not None:
+                readings[index] = reading
+    return readings
+
+
+def _group_face_tone_share(
+    indices: Sequence[int],
+    face_tone_share: dict[int, float],
+) -> dict[int, float] | None:
+    """Select face-based tone readings for ordering a group.
+
+    None requests the subject estimate when samples are sparse. An empty mapping disables tone ordering when the measured shares are too similar.
+    """
+    readings = sorted(face_tone_share[index] for index in indices if index in face_tone_share)
+    if len(readings) < max(MIN_AXIS_MEMBERS, MIN_FACE_TONE_SAMPLE_FRACTION * len(indices)):
+        return None
+    outliers = max(1, len(readings) // 10)
+    if readings[-1 - outliers] - readings[outliers] < MIN_GROUP_TONE_SPREAD:
+        return {}
+    return {index: face_tone_share[index] for index in indices if index in face_tone_share}
+
+
+def _face_tone_share_axis(
+    block: Sequence[int],
+    face_tone_share: dict[int, float],
+    pair_scores: _PairScores,
+) -> dict[int, float] | None:
+    """Order a block by face-based tone share when the readings vary clearly.
+
+    Frames without a reading inherit the value of their closest match.
+    """
+    read = [index for index in block if index in face_tone_share]
+    if len(read) < MIN_AXIS_MEMBERS or len(read) < MIN_FACE_TONE_SAMPLE_FRACTION * len(block):
+        return None
+    readings = [face_tone_share[index] for index in read]
+    if max(readings) - min(readings) < MIN_TONE_SPREAD_IN_BLOCK:
+        return None
+    axis = dict(zip(read, readings))
+    for index in block:
+        if index not in face_tone_share:
+            closest = max(read, key=lambda other: (pair_scores.score(index, other), -other))
+            axis[index] = face_tone_share[closest]
+    return axis
+
+
+def _runs_by_face_tone_share(
+    runs: list[list[int]],
+    face_tone_share: dict[int, float],
+) -> list[list[int]] | None:
+    """Order runs by median tone share when their medians are distinct.
+
+    A run in which no face gave a reading stays behind the run it followed.
+    """
+    medians: list[float | None] = []
+    for run in runs:
+        readings = sorted(face_tone_share[index] for index in run if index in face_tone_share)
+        medians.append(readings[(len(readings) - 1) // 2] if readings else None)
+    known = [value for value in medians if value is not None]
+    if len(known) < 2 or max(known) - min(known) < MIN_TONE_SPREAD_BETWEEN_BLOCKS:
+        return None
+    for number, value in enumerate(medians):
+        if value is None:
+            medians[number] = medians[number - 1] if number else known[0]
+    order = sorted(range(len(runs)), key=lambda number: (medians[number], number))
+    return [runs[number] for number in order]
 
 
 def _adjacent_average(path: Sequence[int], pair_scores: _PairScores) -> float:

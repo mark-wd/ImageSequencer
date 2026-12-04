@@ -12,8 +12,10 @@ from .face_identity import SAME_PERSON_SIMILARITY, FaceDescription, face_similar
 
 # Fewest pictures a face has to recur in before it counts as one of the people of a shoot.
 MIN_PERSON_FACES = 3
-# Unclear faces resemble each other a little whoever they belong to, so a cluster whose
-# faces only just match on average is not taken for a person.
+# Unclear faces resemble each other a little whoever they belong to, which now and then
+# gathers a few faces of different people. A cluster of fewer faces than this is therefore
+# only taken for a person when its faces match this well on average.
+MIN_UNQUESTIONED_PERSON_FACES = 6
 MIN_PERSON_COHESION = 0.5
 # A face this much smaller than the largest in its picture belongs to the background.
 MIN_RELATIVE_FACE_SIZE = 0.4
@@ -30,7 +32,7 @@ def recognize_people(
     """Return the people recognized in each picture, numbered alike across the pictures.
 
     A person is a face that recurs across pictures. Two faces in one picture are never the
-    same person, and faces that recur too little or too vaguely are left out.
+    same person, and faces that recur too little, or a little and vaguely, are left out.
     """
     faces = [
         (picture, face)
@@ -56,8 +58,10 @@ def recognize_people(
     people: list[set[int]] = [set() for _ in faces_by_picture]
     person = 0
     for cluster in clusters:
-        described = [faces[member][1] for member in cluster]
-        if len(cluster) < MIN_PERSON_FACES or _cohesion(described) < MIN_PERSON_COHESION:
+        if len(cluster) < MIN_PERSON_FACES or (
+            len(cluster) < MIN_UNQUESTIONED_PERSON_FACES
+            and _cohesion([faces[member][1] for member in cluster]) < MIN_PERSON_COHESION
+        ):
             continue
         for member in cluster:
             people[faces[member][0]].add(person)

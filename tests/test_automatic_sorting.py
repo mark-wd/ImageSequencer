@@ -383,10 +383,10 @@ class AutomaticSortingContentTypeTests(unittest.TestCase):
             self.assertLessEqual(len(alone), 1)
 
     @staticmethod
-    def _face(person: int) -> FaceDescription:
+    def _face(person: int, face_tone_share: float | None = None) -> FaceDescription:
         embedding = [0.0] * 8
         embedding[person] = 1.0
-        return FaceDescription(size=0.2, embedding=tuple(embedding))
+        return FaceDescription(size=0.2, embedding=tuple(embedding), face_tone_share=face_tone_share)
 
     def test_people_content_groups_by_recognized_faces_where_colors_match(self) -> None:
         with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
@@ -444,6 +444,44 @@ class AutomaticSortingContentTypeTests(unittest.TestCase):
                 for name in ("sun", "sea")
             ],
         )
+
+    def _sort_one_person(self, face_tone_share: list[float]) -> tuple[list[float], tuple[str, ...]]:
+        """Sort look-alike pictures of one person; return their readings in the order given."""
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            root = Path(temp_dir)
+            faces: dict[Path, tuple[FaceDescription, ...]] = {}
+            for number, reading in enumerate(face_tone_share):
+                image = Image.new("RGB", (160, 120), (16, 16, 18))
+                self._draw_character(image, 80, 1.0, *self.CHARACTERS["sun"])
+                path = root / f"shot-{number:02d}.png"
+                image.save(path)
+                faces[path] = (self._face(0, face_tone_share=reading),)
+
+            result = suggest_image_groups(
+                list(faces),
+                AutomaticSortingOptions(use_capture_context=False, content_type="people"),
+                face_provider=faces.__getitem__,
+            )
+
+        self.assertEqual(len(result.groups), 1)
+        group = result.groups[0]
+        return [faces[path][0].face_tone_share for path in group.paths], group.reasons
+
+    def test_people_content_orders_portraits_by_distinct_tone_shares(self) -> None:
+        face_tone_share = [0.6, 0.1, 0.9, 0.3, 0.8, 0.2, 0.7, 0.4]
+
+        ordered, reasons = self._sort_one_person(face_tone_share)
+
+        self.assertEqual(ordered, sorted(face_tone_share))
+        self.assertIn(REASON_TONE_PROGRESSION, reasons)
+
+    def test_people_content_ignores_small_variations_in_tone_share(self) -> None:
+        face_tone_share = [0.2, 0.1, 0.22, 0.12, 0.18, 0.14, 0.24, 0.16]
+
+        ordered, reasons = self._sort_one_person(face_tone_share)
+
+        self.assertNotEqual(ordered, sorted(face_tone_share))
+        self.assertNotIn(REASON_TONE_PROGRESSION, reasons)
 
     def test_general_content_keeps_the_scene_as_one_group(self) -> None:
         with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:

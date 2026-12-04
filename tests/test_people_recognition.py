@@ -9,14 +9,21 @@ from pathlib import Path
 from PIL import Image
 
 from main.core.services.face_identity import FaceDescription, describe_faces
-from main.core.services.people_recognition import MIN_PERSON_FACES, recognize_people
+from main.core.services.people_recognition import (
+    MIN_PERSON_FACES,
+    MIN_UNQUESTIONED_PERSON_FACES,
+    recognize_people,
+)
+
+# Makes two variations of one person match at 0.36, as unclear faces do.
+_LOOSE_MATCH = 4 / 3
 
 
-def _face(person: int, variation: int, size: float = 0.2) -> FaceDescription:
-    """Describe a face of *person*; different variations of one person still match closely."""
+def _face(person: int, variation: int, size: float = 0.2, stray: float = 0.3) -> FaceDescription:
+    """Describe a face of *person*; the larger *stray*, the less its variations match."""
     embedding = [0.0] * 16
     embedding[person] = 1.0
-    embedding[8 + (variation % 8)] = 0.3
+    embedding[8 + (variation % 8)] = stray
     length = math.sqrt(sum(value * value for value in embedding))
     return FaceDescription(size=size, embedding=tuple(value / length for value in embedding))
 
@@ -53,6 +60,17 @@ class RecognizePeopleTests(unittest.TestCase):
         pictures = [(_face(0, shot),) for shot in range(MIN_PERSON_FACES - 1)]
 
         self.assertEqual(recognize_people(pictures), [frozenset()] * len(pictures))
+
+    def test_loosely_matching_faces_are_a_person_only_when_there_are_many(self) -> None:
+        def pictures(count: int) -> list[tuple[FaceDescription, ...]]:
+            return [(_face(0, shot, stray=_LOOSE_MATCH),) for shot in range(count)]
+
+        few = recognize_people(pictures(MIN_PERSON_FACES))
+        many = recognize_people(pictures(MIN_UNQUESTIONED_PERSON_FACES))
+
+        self.assertEqual(few, [frozenset()] * len(few))
+        self.assertEqual(len(set(many)), 1)
+        self.assertEqual(len(many[0]), 1)
 
     def test_small_faces_behind_a_large_one_are_left_out(self) -> None:
         pictures = [(_face(0, shot), _face(1, shot, size=0.02)) for shot in range(4)]

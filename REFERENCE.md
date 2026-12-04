@@ -117,11 +117,12 @@ The app has four user-facing tracks:
 - When capture context is enabled, capture time, GPS location, and filename family add small weights to the pair similarity score; visual features carry most of the weight
 - Choose the direction of an arranged group by majority over all image pairs: reliable capture times when available, otherwise discovery order. Direction can reverse a group but never reorders it
 - **General** uses all of these cues. **Animation** follows visual continuity and movement and can join consecutive scenes. **People** forms scenes across frame orientations, skips scene joining, and groups portraits by who appears in them.
-  - The bundled face models check other orientations when an upright detection is uncertain (`core/services/face_identity.py`). Recognition requires recurring faces, excludes small background faces, and keeps people in the same frame distinct. Weak matches are discarded. See `core/services/people_recognition.py`.
+  - The bundled face models check other orientations when an upright detection is uncertain (`core/services/face_identity.py`). Recognition requires recurring faces, excludes small background faces, and keeps people in the same frame distinct. Weak matches need more examples. See `core/services/people_recognition.py`.
   - Solo portraits and recurring combinations each form a group across locations. Groups with people in common sit together. Combinations seen only once share a final group.
   - A frame with no recognized face can join a group if its three closest color matches in the scene agree. Remaining frames are grouped by color within each scene. This also works when face recognition is unavailable.
   - Color matching emphasizes distinctive colors around the subject and downweights colors shared across the scene. Coarse area estimates accommodate changes in framing. Group shots sit near the corresponding portraits, and a group can split again if distinct palettes emerge (`core/services/color_identity.py`).
-  - Within each group, frames are arranged by scene and then by subject palette. Movement and changes in tone can refine the sequence.
+  - Within each group, frames with similar subject palettes stay together. Movement and changes in tone can refine the sequence.
+  - For a face-based tone estimate, the sorter samples the largest face and measures the fraction of a region below it that matches its skin tone. If enough frames have readings and the spread is clear, it can order frames by increasing share and blocks by their median. A missing reading within a block takes the value of the closest color match. A narrow spread leaves the tone cue inactive. Sparse readings fall back to the subject estimate.
 - Choose Tight, Balanced, or Broad grouping strength
 - Cache extracted image features and face descriptions in the app-data folder so unchanged images analyze faster on later runs
 - Review suggested visual groups as thumbnail strips

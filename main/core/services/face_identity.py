@@ -1,6 +1,6 @@
 """Find the faces in an image and describe each so the same person can be recognized again.
 
-YuNet locates faces and SFace describes them. When OpenCV or the models are unavailable, the sorter falls back to color matching.
+YuNet locates faces and SFace describes them. When OpenCV or the models are unavailable, the sorter falls back to color matching. Face landmarks also anchor a local color sample for sequencing portraits across changes in framing.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from ..app_paths import face_models_dir
 from .image_preview import open_oriented_preview
 
 
-FACE_EXTRACTOR_VERSION = "yunet-2023mar-sface-2021dec-v1"
+FACE_EXTRACTOR_VERSION = "yunet-2023mar-sface-2021dec-v2"
 DETECTOR_MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
 RECOGNIZER_MODEL_FILENAME = "face_recognition_sface_2021dec.onnx"
 # Longer side, in pixels, of the image handed to the detector.
@@ -27,9 +27,27 @@ MIN_DETECTION_SCORE = 0.7
 MIN_FACE_PIXELS = 20
 # An upright detection at least this confident is kept without trying the image turned.
 CONFIDENT_UPRIGHT_SCORE = 0.9
-# Cosine similarity at which SFace descriptions are taken to show the same person.
-SAME_PERSON_SIMILARITY = 0.363
+# Average cosine similarity at which two sets of SFace descriptions are taken to show the
+# same person. Snapshots of one person in changing light and pose match less closely than
+# the 0.363 customary for comparing two good portraits.
+SAME_PERSON_SIMILARITY = 0.30
 _EMBEDDING_DECIMALS = 4
+# Scale used for local color sampling.
+_SKIN_ANALYSIS_SCALE = 0.5
+# Part of the face box, as (left, top, right, bottom) shares, that shows skin on most faces.
+_FACE_SKIN_PATCH = (0.25, 0.30, 0.75, 0.80)
+# Largest distance in CIELAB chroma from the face's skin tone at which a pixel still counts
+# as skin, before the face's own variation is added.
+SKIN_TONE_TOLERANCE = 8.0
+# Skin in shadow keeps its tone; anything darker than this share of the face's lightness
+# does not carry a readable one.
+MIN_SKIN_LIGHTNESS_SHARE = 0.35
+# The torso, in face sizes: where it starts and ends below the middle of the face, and how
+# wide it is.
+TORSO_START = 0.6
+TORSO_END = 3.5
+TORSO_WIDTH = 2.0
+_MIN_TORSO_PIXELS = 50
 
 RESAMPLE_BILINEAR = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
 
@@ -40,6 +58,8 @@ class FaceDescription:
     size: float
     # Unit-length identity vector; the dot product of two is their cosine similarity.
     embedding: tuple[float, ...]
+    # Fraction of the sample region below the face that matches its skin tone.
+    face_tone_share: float | None = None
 
 
 def face_similarity(left: FaceDescription, right: FaceDescription) -> float:
@@ -59,6 +79,7 @@ def describe_faces(path: Path) -> tuple[FaceDescription, ...] | None:
 
 class _FaceEngine:
     def __init__(self, cv2, numpy, detector_model: bytes, recognizer_model: bytes) -> None:
+        self._cv2 = cv2
         self._numpy = numpy
         empty = numpy.empty(0, dtype=numpy.uint8)
         self._detector = cv2.FaceDetectorYN.create(
@@ -101,6 +122,14 @@ class _FaceEngine:
                     break
 
             descriptions = []
+            reduced = self._cv2.resize(
+                best_pixels,
+                None,
+                fx=_SKIN_ANALYSIS_SCALE,
+                fy=_SKIN_ANALYSIS_SCALE,
+                interpolation=self._cv2.INTER_AREA,
+            )
+            lab = self._cv2.cvtColor(reduced, self._cv2.COLOR_BGR2LAB).astype(numpy.float32)
             for face in best_faces:
                 aligned = self._recognizer.alignCrop(best_pixels, face)
                 embedding = self._recognizer.feature(aligned).flatten()
@@ -114,9 +143,67 @@ class _FaceEngine:
                             round(float(value) / length, _EMBEDDING_DECIMALS)
                             for value in embedding
                         ),
+                        face_tone_share=self._face_tone_share(lab, face * _SKIN_ANALYSIS_SCALE),
                     )
                 )
         return tuple(descriptions)
+
+    def _face_tone_share(self, lab, face) -> float | None:
+        """Measure the fraction of the region below *face* that matches its sampled chroma.
+
+        *lab* is the image in CIELAB and *face* a detection in its coordinates: the box,
+        then both eyes, the nose, and both corners of the mouth.
+        """
+        numpy = self._numpy
+        height, width = lab.shape[:2]
+        left, top, face_width, face_height = (float(value) for value in face[:4])
+        patch_left, patch_top, patch_right, patch_bottom = _FACE_SKIN_PATCH
+        patch = lab[
+            max(0, int(top + (patch_top * face_height))) : int(top + (patch_bottom * face_height)),
+            max(0, int(left + (patch_left * face_width))) : int(left + (patch_right * face_width)),
+        ].reshape(-1, 3)
+        if len(patch) < 9:
+            return None
+        tone = numpy.median(patch, axis=0)
+        variation = float(numpy.median(numpy.abs(patch[:, 1:] - tone[1:]), axis=0).mean())
+
+        # The line from between the eyes to the mouth points down the body, however the
+        # head or the camera is turned.
+        eyes = numpy.array([face[4] + face[6], face[5] + face[7]], dtype=float) / 2.0
+        mouth = numpy.array([face[10] + face[12], face[11] + face[13]], dtype=float) / 2.0
+        down = mouth - eyes
+        length = float(numpy.hypot(down[0], down[1]))
+        if length <= 0.0:
+            return None
+        down /= length
+        size = max(face_width, face_height)
+        center = numpy.array([left + (face_width / 2.0), top + (face_height / 2.0)])
+        reach = (TORSO_END * size) + (TORSO_WIDTH * size)
+        first_row = max(0, int(center[1] - reach))
+        last_row = min(height, int(center[1] + reach) + 1)
+        first_column = max(0, int(center[0] - reach))
+        last_column = min(width, int(center[0] + reach) + 1)
+        if first_row >= last_row or first_column >= last_column:
+            return None
+        rows, columns = numpy.mgrid[first_row:last_row, first_column:last_column]
+        offset_x = columns - center[0]
+        offset_y = rows - center[1]
+        along = (offset_x * down[0]) + (offset_y * down[1])
+        across = (offset_y * down[0]) - (offset_x * down[1])
+        torso = (
+            (along >= TORSO_START * size)
+            & (along <= TORSO_END * size)
+            & (numpy.abs(across) <= TORSO_WIDTH * size / 2.0)
+        )
+        torso_pixels = int(torso.sum())
+        if torso_pixels < _MIN_TORSO_PIXELS:
+            return None
+        region = lab[first_row:last_row, first_column:last_column]
+        skin = (
+            numpy.hypot(region[:, :, 1] - tone[1], region[:, :, 2] - tone[2])
+            <= SKIN_TONE_TOLERANCE + (2.0 * variation)
+        ) & (region[:, :, 0] >= MIN_SKIN_LIGHTNESS_SHARE * tone[0])
+        return round(float((skin & torso).sum()) / torso_pixels, 4)
 
     def _detect(self, pixels) -> list:
         self._detector.setInputSize((pixels.shape[1], pixels.shape[0]))
@@ -162,14 +249,21 @@ def _load_engine(models_dir: Path) -> _FaceEngine | None:
 
 
 def faces_to_payload(faces: Sequence[FaceDescription]) -> list[dict[str, object]]:
-    return [{"size": face.size, "embedding": face.embedding} for face in faces]
+    return [
+        {"size": face.size, "embedding": face.embedding, "face_tone_share": face.face_tone_share}
+        for face in faces
+    ]
 
 
 def faces_from_payload(payload: Sequence[dict[str, object]]) -> tuple[FaceDescription, ...]:
-    return tuple(
-        FaceDescription(
-            size=float(item["size"]),
-            embedding=tuple(float(value) for value in item["embedding"]),
+    faces = []
+    for item in payload:
+        share = item["face_tone_share"] if "face_tone_share" in item else item["bare_skin"]
+        faces.append(
+            FaceDescription(
+                size=float(item["size"]),
+                embedding=tuple(float(value) for value in item["embedding"]),
+                face_tone_share=None if share is None else float(share),
+            )
         )
-        for item in payload
-    )
+    return tuple(faces)
