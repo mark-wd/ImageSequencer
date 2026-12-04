@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from pathlib import Path
 import sqlite3
 
@@ -12,11 +13,20 @@ from .automatic_sorting import (
     ImageGroupingFeatures,
     extract_image_grouping_features,
 )
+from .face_identity import (
+    FACE_EXTRACTOR_VERSION,
+    FaceDescription,
+    describe_faces,
+    faces_from_payload,
+    faces_to_payload,
+)
 
 
 # Writes are committed in batches because each commit waits for a disk flush; entries not yet
 # committed are only lost if the process ends without close().
 CACHE_COMMIT_INTERVAL = 64
+_FEATURES_TABLE = "image_features"
+_FACES_TABLE = "image_faces"
 
 
 class CachedImageFeatureProvider:
@@ -28,30 +38,49 @@ class CachedImageFeatureProvider:
         try:
             database_path.parent.mkdir(parents=True, exist_ok=True)
             self._connection = sqlite3.connect(str(database_path))
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS image_features (
-                    path TEXT PRIMARY KEY,
-                    file_size INTEGER NOT NULL,
-                    modified_ns INTEGER NOT NULL,
-                    extractor_version TEXT NOT NULL,
-                    payload TEXT NOT NULL
+            for table in (_FEATURES_TABLE, _FACES_TABLE):
+                self._connection.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {table} (
+                        path TEXT PRIMARY KEY,
+                        file_size INTEGER NOT NULL,
+                        modified_ns INTEGER NOT NULL,
+                        extractor_version TEXT NOT NULL,
+                        payload TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
             self._connection.commit()
         except (OSError, sqlite3.Error):
             self.close()
 
     def __call__(self, path: Path) -> ImageGroupingFeatures:
         stat = path.stat()
-        cached = self._read(path, stat.st_size, stat.st_mtime_ns)
-        if cached is not None:
-            return cached
+        payload = self._read(_FEATURES_TABLE, EXTRACTOR_VERSION, path, stat)
+        if payload is not None:
+            try:
+                return _features_from_payload(path, payload)
+            except (KeyError, TypeError, ValueError):
+                pass
 
         features = extract_image_grouping_features(path)
-        self._write(features, stat.st_size, stat.st_mtime_ns)
+        self._write(_FEATURES_TABLE, EXTRACTOR_VERSION, path, stat, _features_to_payload(features))
         return features
+
+    def faces(self, path: Path) -> tuple[FaceDescription, ...] | None:
+        """Return the faces described in the image, or None when faces cannot be read."""
+        stat = path.stat()
+        payload = self._read(_FACES_TABLE, FACE_EXTRACTOR_VERSION, path, stat)
+        if payload is not None:
+            try:
+                return faces_from_payload(payload)
+            except (KeyError, TypeError, ValueError):
+                pass
+
+        faces = describe_faces(path)
+        if faces is not None:
+            self._write(_FACES_TABLE, FACE_EXTRACTOR_VERSION, path, stat, faces_to_payload(faces))
+        return faces
 
     def close(self) -> None:
         connection = self._connection
@@ -68,41 +97,47 @@ class CachedImageFeatureProvider:
             except sqlite3.Error:
                 pass
 
-    def _read(
-        self,
-        path: Path,
-        file_size: int,
-        modified_ns: int,
-    ) -> ImageGroupingFeatures | None:
+    def _read(self, table: str, version: str, path: Path, stat: os.stat_result):
         if self._connection is None:
             return None
         try:
             row = self._connection.execute(
-                """
-                SELECT payload FROM image_features
+                f"""
+                SELECT payload FROM {table}
                 WHERE path = ? AND file_size = ? AND modified_ns = ? AND extractor_version = ?
                 """,
-                (str(path), file_size, modified_ns, EXTRACTOR_VERSION),
+                (str(path), stat.st_size, stat.st_mtime_ns, version),
             ).fetchone()
             if row is None:
                 return None
-            payload = json.loads(str(row[0]))
-            return _features_from_payload(path, payload)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError, sqlite3.Error):
+            return json.loads(str(row[0]))
+        except (json.JSONDecodeError, sqlite3.Error):
             return None
 
-    def _write(self, features: ImageGroupingFeatures, file_size: int, modified_ns: int) -> None:
+    def _write(
+        self,
+        table: str,
+        version: str,
+        path: Path,
+        stat: os.stat_result,
+        payload: object,
+    ) -> None:
         if self._connection is None:
             return
-        payload = json.dumps(_features_to_payload(features), separators=(",", ":"))
         try:
             self._connection.execute(
-                """
-                INSERT OR REPLACE INTO image_features
+                f"""
+                INSERT OR REPLACE INTO {table}
                     (path, file_size, modified_ns, extractor_version, payload)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (str(features.path), file_size, modified_ns, EXTRACTOR_VERSION, payload),
+                (
+                    str(path),
+                    stat.st_size,
+                    stat.st_mtime_ns,
+                    version,
+                    json.dumps(payload, separators=(",", ":")),
+                ),
             )
             self._pending_writes += 1
             if self._pending_writes >= CACHE_COMMIT_INTERVAL:

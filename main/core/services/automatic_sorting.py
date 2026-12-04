@@ -18,7 +18,14 @@ from PIL import ExifTags, Image
 from ..exceptions import OperationCancelledError
 from ..models import AutomaticSortingOptions, AutomaticSortingResult, SuggestedImageGroup
 from .color_identity import IDENTITY_SAMPLE_SIZE, ColorIdentityScores, color_signature
+from .face_identity import FaceDescription, describe_faces
 from .image_preview import open_oriented_preview
+from .people_recognition import (
+    SAME_CAST_SIMILARITY,
+    average_linkage,
+    cast_similarity,
+    recognize_people,
+)
 from .seriation import progression_cost, spectral_order
 from .subject_analysis import (
     SUBJECT_SAMPLE_SIZE,
@@ -29,7 +36,7 @@ from .subject_analysis import (
 
 
 RESAMPLE_BILINEAR = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
-EXTRACTOR_VERSION = "visual-v6-color-signature"
+EXTRACTOR_VERSION = "visual-v7-color-identity"
 GROUPING_THRESHOLDS = {
     "tight": 0.86,
     "balanced": 0.79,
@@ -83,6 +90,11 @@ MIN_SUBJECT_COLOR_BLOCK_COVERAGE = 0.60
 CONTENT_TYPES = ("general", "people", "animation")
 # Color-identity similarity at which pictures are taken to show the same subjects.
 COLOR_IDENTITY_THRESHOLD = 0.40
+# Smallest scene, or block of one, that is split by color identity.
+MIN_COLOR_IDENTITY_SPLIT_MEMBERS = 8
+# How many of the closest color matches among pictures of recognized people have to agree
+# before a picture in which nobody was recognized is counted as showing the same people.
+CAST_ADOPTION_MATCHES = 3
 
 REASON_VISUAL_CONTINUITY = "arranged for visual continuity"
 REASON_SUBJECT_MOVEMENT = "ordered along the subject's movement"
@@ -90,6 +102,7 @@ REASON_TONE_PROGRESSION = "ordered by changes in the subject's palette"
 REASON_SUBJECT_COLORS = "kept matching subject colors together"
 REASON_JOINED_SEQUENCE = "joined into one continuous sequence"
 REASON_COLOR_IDENTITY = "shares distinctive subject colors"
+REASON_SAME_PEOPLE = "shows the same people"
 # Weights for histogram, spatial RGB, content profile, spatial luma, aspect, and edge
 # similarity, in that order.
 _VISUAL_WEIGHTS = (0.30, 0.20, 0.20, 0.15, 0.10, 0.05)
@@ -158,7 +171,7 @@ class ImageGroupingFeatures:
     filename_family: str = ""
     # SUBJECT_SAMPLE_SIZE square RGB thumbnail for the group-level subject analysis.
     subject_sample: bytes = b""
-    # Share of the frame per color bin, for recognizing recurring subjects by their colors.
+    # Share of the subject region per color bin, for recognizing recurring subjects.
     color_signature: tuple[float, ...] = ()
 
 
@@ -167,10 +180,15 @@ def suggest_image_groups(
     options: AutomaticSortingOptions | None = None,
     *,
     feature_provider: Callable[[Path], ImageGroupingFeatures] | None = None,
+    face_provider: Callable[[Path], Sequence[FaceDescription] | None] | None = None,
     progress_callback: Callable[[str, int, int], None] | None = None,
     cancel_callback: Callable[[], bool] | None = None,
 ) -> AutomaticSortingResult:
-    """Analyze *paths* and return conservative, deterministic suggested groups."""
+    """Analyze *paths* and return conservative, deterministic suggested groups.
+
+    *face_provider* describes the faces in an image, or returns None when it cannot read
+    faces. It is only consulted for the people content type.
+    """
     normalized_options = options or AutomaticSortingOptions()
     strength = str(normalized_options.grouping_strength or "balanced").lower()
     content_type = str(normalized_options.content_type or "general").lower()
@@ -182,9 +200,11 @@ def suggest_image_groups(
         TONE_RESCUE_PROFILES["balanced"],
     )
     extractor = feature_provider or extract_image_grouping_features
+    face_reader = face_provider or describe_faces
     normalized_paths = _unique_existing_paths(paths)
 
     features: list[ImageGroupingFeatures] = []
+    faces: list[Sequence[FaceDescription]] = []
     skipped: list[Path] = []
     total = len(normalized_paths)
     for index, path in enumerate(normalized_paths, start=1):
@@ -194,6 +214,15 @@ def suggest_image_groups(
         except Exception:
             # A broken image must not discard useful suggestions for the rest of the tray.
             skipped.append(path)
+        else:
+            described = None
+            if content_type == "people":
+                try:
+                    described = face_reader(path)
+                except Exception:
+                    # An image whose faces cannot be read is still sorted by what else it shows.
+                    described = None
+            faces.append(described or ())
         if progress_callback is not None:
             progress_callback("automatic_sorting_features", index, max(1, total))
 
@@ -203,7 +232,13 @@ def suggest_image_groups(
 
     if progress_callback is not None:
         progress_callback("automatic_sorting_comparisons", 0, len(features))
-    pair_scores = _PairScores(features, use_capture_context=normalized_options.use_capture_context)
+    # A photographer turns the camera freely while shooting one person, so orientation does
+    # not separate scenes of people.
+    pair_scores = _PairScores(
+        features,
+        use_capture_context=normalized_options.use_capture_context,
+        compare_orientation=content_type != "people",
+    )
     groups_by_index = _cluster_features(
         features,
         threshold=threshold,
@@ -215,60 +250,90 @@ def suggest_image_groups(
         pair_scores=pair_scores,
     )
 
-    grouped_indices = {index for group in groups_by_index for index in group}
-    uncertain_paths = tuple(
-        feature.path for index, feature in enumerate(features) if index not in grouped_indices
-    )
-    visual_paths = [
-        _order_group_indices(
-            group,
-            features,
-            use_capture_context=normalized_options.use_capture_context,
-            cancel_callback=cancel_callback,
-            pair_scores=pair_scores,
-        )
-        for group in groups_by_index
-    ]
-    # People stay put while the photographer moves on to the next of them, so their scenes
-    # are split by who is in the picture instead of being chained into progressions.
-    if content_type == "people":
-        scenes = [(visual_path, False) for visual_path in visual_paths]
-    else:
-        scenes = _stitch_progressions(visual_paths, threshold, pair_scores, cancel_callback)
     suggested_groups_list: list[SuggestedImageGroup] = []
-    for visual_path, joined in scenes:
-        if joined:
-            visual_path = _orient_group_path(
-                visual_path,
+    grouped_indices: set[int] = set()
+
+    def suggest(ordered_group: list[int], ordering_reasons: Sequence[str]) -> None:
+        grouped_indices.update(ordered_group)
+        suggested_groups_list.append(
+            _build_suggested_group(
+                ordered_group,
                 features,
-                use_capture_context=normalized_options.use_capture_context,
+                normalized_options.use_capture_context,
+                ordering_reasons=ordering_reasons,
+                pair_scores=pair_scores,
             )
-        parts = [sorted(visual_path)]
-        if content_type == "people":
-            parts = _color_identity_blocks(parts[0], features, cancel_callback)
-        for part in parts:
-            ordered_group, ordering_reasons = _arrange_group(
-                part,
+        )
+
+    if content_type == "people":
+        # People stay put while the photographer moves on to the next of them, so their
+        # scenes are split by who is in the picture instead of being chained into progressions.
+        people = recognize_people(faces, checkpoint=lambda: _raise_if_cancelled(cancel_callback))
+        for runs, shared_reasons in _people_groups(
+            [sorted(group) for group in groups_by_index],
+            people,
+            features,
+            cancel_callback,
+        ):
+            ordered_group: list[int] = []
+            ordering_reasons = list(shared_reasons)
+            for run in runs:
+                # A portrait series can move between close-ups and wide shots while retaining its palette.
+                run_scores: _PairScores | _ColorIdentityPairScores = pair_scores
+                if len(run) >= 3:
+                    run_scores = _ColorIdentityPairScores(run, features, pair_scores)
+                ordered_run, run_reasons = _arrange_group(
+                    run,
+                    features,
+                    use_capture_context=normalized_options.use_capture_context,
+                    cancel_callback=cancel_callback,
+                    pair_scores=run_scores,
+                )
+                ordered_group.extend(ordered_run)
+                ordering_reasons.extend(
+                    reason for reason in run_reasons if reason not in ordering_reasons
+                )
+            suggest(ordered_group, ordering_reasons)
+    else:
+        visual_paths = [
+            _order_group_indices(
+                group,
                 features,
                 use_capture_context=normalized_options.use_capture_context,
                 cancel_callback=cancel_callback,
                 pair_scores=pair_scores,
-                visual_path=visual_path if len(parts) == 1 else None,
+            )
+            for group in groups_by_index
+        ]
+        for visual_path, joined in _stitch_progressions(
+            visual_paths,
+            threshold,
+            pair_scores,
+            cancel_callback,
+        ):
+            if joined:
+                visual_path = _orient_group_path(
+                    visual_path,
+                    features,
+                    use_capture_context=normalized_options.use_capture_context,
+                )
+            ordered_group, arranged_reasons = _arrange_group(
+                sorted(visual_path),
+                features,
+                use_capture_context=normalized_options.use_capture_context,
+                cancel_callback=cancel_callback,
+                pair_scores=pair_scores,
+                visual_path=visual_path,
                 use_subject_appearance=content_type != "animation",
             )
-            if joined:
-                ordering_reasons = (*ordering_reasons, REASON_JOINED_SEQUENCE)
-            if len(parts) > 1:
-                ordering_reasons = (REASON_COLOR_IDENTITY, *ordering_reasons)
-            suggested_groups_list.append(
-                _build_suggested_group(
-                    ordered_group,
-                    features,
-                    normalized_options.use_capture_context,
-                    ordering_reasons=ordering_reasons,
-                    pair_scores=pair_scores,
-                )
+            suggest(
+                ordered_group,
+                (*arranged_reasons, REASON_JOINED_SEQUENCE) if joined else arranged_reasons,
             )
+
+    uncertain_paths = tuple(
+        feature.path for index, feature in enumerate(features) if index not in grouped_indices
+    )
     suggested_groups = tuple(suggested_groups_list)
     if progress_callback is not None:
         progress_callback("automatic_sorting_finalizing", len(features), len(features))
@@ -330,6 +395,7 @@ def grouping_similarity(
     right: ImageGroupingFeatures,
     *,
     use_capture_context: bool = True,
+    compare_orientation: bool = True,
 ) -> float:
     """Return a normalized group-affinity score for two different images."""
     weights = list(_VISUAL_WEIGHTS)
@@ -337,10 +403,13 @@ def grouping_similarity(
     spatial_similarity = _mean_absolute_similarity(left.spatial_rgb, right.spatial_rgb)
     luma_similarity = _mean_absolute_similarity(left.spatial_luma, right.spatial_luma)
     content_similarity = _mean_absolute_similarity(left.content_profile, right.content_profile)
-    aspect_similarity = 1.0 - min(
-        1.0,
-        abs(math.log(max(0.05, left.aspect_ratio)) - math.log(max(0.05, right.aspect_ratio))) / 1.5,
-    )
+    aspect_similarity = 1.0
+    if compare_orientation:
+        aspect_similarity -= min(
+            1.0,
+            abs(math.log(max(0.05, left.aspect_ratio)) - math.log(max(0.05, right.aspect_ratio)))
+            / 1.5,
+        )
     edge_similarity = 1.0 - min(1.0, abs(left.edge_density - right.edge_density) * 2.0)
     values = [
         histogram_similarity,
@@ -399,9 +468,11 @@ class _PairScores:
         *,
         use_capture_context: bool,
         memoize: bool = True,
+        compare_orientation: bool = True,
     ) -> None:
         self.features = features
         self.use_capture_context = use_capture_context
+        self.compare_orientation = compare_orientation
         self.count = len(features)
         if memoize and self.count <= PAIR_EVIDENCE_CACHE_MAX_ITEMS:
             pair_count = (self.count * max(0, self.count - 1)) // 2
@@ -438,6 +509,7 @@ class _PairScores:
             self.features[left_index],
             self.features[right_index],
             use_capture_context=self.use_capture_context,
+            compare_orientation=self.compare_orientation,
         )
 
 
@@ -852,7 +924,10 @@ def _color_identity_blocks(
     whole_scene = [list(indices)]
     count = len(indices)
     signatures = [features[index].color_signature for index in indices]
-    if not MIN_AXIS_MEMBERS <= count <= MAX_SUBJECT_COLOR_BLOCK_MEMBERS or not all(signatures):
+    if (
+        not MIN_COLOR_IDENTITY_SPLIT_MEMBERS <= count <= MAX_SUBJECT_COLOR_BLOCK_MEMBERS
+        or not all(signatures)
+    ):
         return whole_scene
 
     scores = ColorIdentityScores(signatures)
@@ -884,21 +959,197 @@ def _color_identity_blocks(
         block.sort()
     joined_blocks.sort(key=lambda block: block[0])
 
-    block_count = len(joined_blocks)
+    joined_blocks = _blocks_along_similarity(joined_blocks, scores.score, cancel_callback)
+    # Colors that set one block apart from the others are common inside it, so each block
+    # is compared again among its own pictures and may separate further.
+    return [
+        sub_block
+        for block in joined_blocks
+        for sub_block in _color_identity_blocks(
+            [indices[position] for position in block],
+            features,
+            cancel_callback,
+        )
+    ]
+
+
+def _blocks_along_similarity(
+    blocks: list[list[int]],
+    score: Callable[[int, int], float],
+    cancel_callback: Callable[[], bool] | None,
+) -> list[list[int]]:
+    """Order *blocks* so that those whose members match each other best sit side by side.
+
+    Each block must be sorted and *blocks* in order of their first member, which ranks them
+    in discovery order.
+    """
+    block_count = len(blocks)
+    if block_count < 2:
+        return blocks
     similarities = [array("d", [1.0]) * block_count for _ in range(block_count)]
     for left in range(block_count):
         _raise_if_cancelled(cancel_callback)
         for right in range(left + 1, block_count):
             similarities[left][right] = similarities[right][left] = sum(
-                block_match(position, joined_blocks[right]) for position in joined_blocks[left]
-            ) / len(joined_blocks[left])
-    first_seen = [block[0] for block in joined_blocks]
+                score(member, other) for member in blocks[left] for other in blocks[right]
+            ) / (len(blocks[left]) * len(blocks[right]))
+    first_seen = [block[0] for block in blocks]
     path = _visual_path_positions(similarities, first_seen, cancel_callback)
-    if path is not None:
-        if _reads_backwards([first_seen[position] for position in path]):
-            path.reverse()
-        joined_blocks = [joined_blocks[position] for position in path]
-    return [[indices[position] for position in block] for block in joined_blocks]
+    if path is None:
+        return blocks
+    if _reads_backwards([first_seen[position] for position in path]):
+        path.reverse()
+    return [blocks[position] for position in path]
+
+
+def _people_groups(
+    scenes: Sequence[list[int]],
+    people: Sequence[frozenset[int]],
+    features: Sequence[ImageGroupingFeatures],
+    cancel_callback: Callable[[], bool] | None,
+) -> list[tuple[list[list[int]], tuple[str, ...]]]:
+    """Plan the groups of a shoot of people, each as runs to arrange one after another.
+
+    Group recurring subjects across locations, then split by scene and palette. Group the remaining frames by color within each scene.
+    """
+    cast_blocks = _cast_blocks(people, cancel_callback)
+    block_of = {index: number for number, block in enumerate(cast_blocks) for index in block}
+    scene_of = {index: number for number, scene in enumerate(scenes) for index in scene}
+    leftovers: list[list[int]] = []
+    for scene in scenes:
+        adopted = _adopt_into_casts(scene, block_of, features, cancel_callback)
+        for index, number in adopted.items():
+            cast_blocks[number].append(index)
+        leftovers.append(
+            [index for index in scene if index not in block_of and index not in adopted]
+        )
+
+    plans: list[tuple[list[list[int]], tuple[str, ...]]] = []
+    for block in cast_blocks:
+        by_scene: dict[int, list[int]] = {}
+        for index in sorted(block):
+            by_scene.setdefault(scene_of.get(index, len(scenes)), []).append(index)
+        runs = [
+            run
+            for scene_number in sorted(by_scene)
+            for run in _color_identity_blocks(by_scene[scene_number], features, cancel_callback)
+        ]
+        if len(runs) > 1:
+            plans.append((runs, (REASON_SAME_PEOPLE, REASON_SUBJECT_COLORS)))
+        else:
+            plans.append((runs, (REASON_SAME_PEOPLE,)))
+    for leftover in leftovers:
+        if len(leftover) < 2:
+            continue
+        parts = _color_identity_blocks(leftover, features, cancel_callback)
+        for part in parts:
+            plans.append(([part], (REASON_COLOR_IDENTITY,) if len(parts) > 1 else ()))
+    return plans
+
+
+def _cast_blocks(
+    people: Sequence[frozenset[int]],
+    cancel_callback: Callable[[], bool] | None,
+) -> list[list[int]]:
+    """Group the pictures of recognized people by who is in them.
+
+    Blocks that share people sit next to each other, so the pictures of two people together
+    come between the pictures of each alone. Pictures whose combination of people shows only
+    once form one last block; a single such picture is left out.
+    """
+    pictures_by_cast: dict[frozenset[int], list[int]] = {}
+    for index, cast in enumerate(people):
+        if cast:
+            pictures_by_cast.setdefault(cast, []).append(index)
+    casts = list(pictures_by_cast)
+
+    def score(left: int, right: int) -> float:
+        return cast_similarity(casts[left], casts[right])
+
+    def pictures_of(cast_numbers: Sequence[int]) -> list[int]:
+        return sorted(
+            index for number in cast_numbers for index in pictures_by_cast[casts[number]]
+        )
+
+    clusters = average_linkage(
+        len(casts),
+        score,
+        SAME_CAST_SIMILARITY,
+        weights=[len(pictures_by_cast[cast]) for cast in casts],
+        checkpoint=lambda: _raise_if_cancelled(cancel_callback),
+    )
+    recurring: list[list[int]] = []
+    one_offs: list[int] = []
+    for cluster in clusters:
+        if len(pictures_of(cluster)) >= 2:
+            recurring.append(cluster)
+        else:
+            one_offs.extend(cluster)
+    blocks = [
+        pictures_of(cluster)
+        for cluster in _blocks_along_similarity(recurring, score, cancel_callback)
+    ]
+    if len(one_offs) >= 2:
+        blocks.append(pictures_of(one_offs))
+    return blocks
+
+
+def _adopt_into_casts(
+    scene: Sequence[int],
+    block_of: dict[int, int],
+    features: Sequence[ImageGroupingFeatures],
+    cancel_callback: Callable[[], bool] | None,
+) -> dict[int, int]:
+    """Find the cast block of scene pictures in which nobody was recognized, by color.
+
+    A picture is adopted when the recognized pictures of its scene that match it best all
+    belong to one block and all match it as pictures of the same subjects do.
+    """
+    members = sorted(scene)
+    recognized = [position for position, index in enumerate(members) if index in block_of]
+    signatures = [features[index].color_signature for index in members]
+    if (
+        len(recognized) < CAST_ADOPTION_MATCHES
+        or len(members) > MAX_SUBJECT_COLOR_BLOCK_MEMBERS
+        or not all(signatures)
+    ):
+        return {}
+
+    scores = ColorIdentityScores(signatures)
+    adopted: dict[int, int] = {}
+    for position, index in enumerate(members):
+        if index in block_of:
+            continue
+        _raise_if_cancelled(cancel_callback)
+        closest = heapq.nlargest(
+            CAST_ADOPTION_MATCHES,
+            recognized,
+            key=lambda other: (scores.score(position, other), -other),
+        )
+        blocks = {block_of[members[other]] for other in closest}
+        if len(blocks) == 1 and scores.score(position, closest[-1]) >= COLOR_IDENTITY_THRESHOLD:
+            adopted[index] = blocks.pop()
+    return adopted
+
+
+class _ColorIdentityPairScores:
+    """Color-identity scores among one group, addressed by feature index like _PairScores."""
+
+    def __init__(
+        self,
+        indices: Sequence[int],
+        features: Sequence[ImageGroupingFeatures],
+        pair_scores: _PairScores,
+    ) -> None:
+        self._pair_scores = pair_scores
+        self._positions = {index: position for position, index in enumerate(indices)}
+        self._identity = ColorIdentityScores([features[index].color_signature for index in indices])
+
+    def score(self, left_index: int, right_index: int) -> float:
+        return self._identity.score(self._positions[left_index], self._positions[right_index])
+
+    def tone(self, left_index: int, right_index: int) -> float:
+        return self._pair_scores.tone(left_index, right_index)
 
 
 def _observe_subjects(

@@ -50,7 +50,7 @@ Build the Windows app in a fresh virtual environment with 64-bit Python 3.11 or 
 
 ```bat
 python -m pip install --require-hashes --only-binary=:all: -r main/requirements-build.txt
-python -m PyInstaller --noconfirm --clean --windowed --name ImageSequencer --icon main/ui/assets/app-icon.ico --add-data "main/ui/assets:main/ui/assets" --hidden-import send2trash image_sequencer.py
+python -m PyInstaller --noconfirm --clean --windowed --name ImageSequencer --icon main/ui/assets/app-icon.ico --add-data "main/ui/assets:main/ui/assets" --add-data "main/face_models:main/face_models" --hidden-import send2trash image_sequencer.py
 ```
 
 The app is built into `dist\ImageSequencer\`. Distribute that whole folder.

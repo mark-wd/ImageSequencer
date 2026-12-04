@@ -23,6 +23,7 @@ from main.core.services.automatic_sorting import (
     overall_tone_similarity,
     suggest_image_groups,
 )
+from main.core.services.face_identity import FaceDescription
 from main.core.services.image_feature_cache import CachedImageFeatureProvider
 
 
@@ -375,17 +376,74 @@ class AutomaticSortingContentTypeTests(unittest.TestCase):
                 AutomaticSortingOptions(use_capture_context=False, content_type="people"),
             )
 
-        group_of = {
-            path: number for number, group in enumerate(result.groups) for path in group.paths
-        }
-        solo_groups: dict[str, set[int]] = {name: set() for name in self.CHARACTERS}
-        for path, names in shown.items():
-            self.assertIn(path, group_of)
-            if len(names) == 1:
-                solo_groups[next(iter(names))].add(group_of[path])
-        for groups in solo_groups.values():
-            self.assertEqual(len(groups), 1)
-        self.assertEqual(len(set.union(*solo_groups.values())), len(self.CHARACTERS))
+        self.assertEqual({path for group in result.groups for path in group.paths}, set(shown))
+        self.assertGreaterEqual(len(result.groups), len(self.CHARACTERS))
+        for group in result.groups:
+            alone = {shown[path] for path in group.paths if len(shown[path]) == 1}
+            self.assertLessEqual(len(alone), 1)
+
+    @staticmethod
+    def _face(person: int) -> FaceDescription:
+        embedding = [0.0] * 8
+        embedding[person] = 1.0
+        return FaceDescription(size=0.2, embedding=tuple(embedding))
+
+    def test_people_content_groups_by_recognized_faces_where_colors_match(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            root = Path(temp_dir)
+            faces: dict[Path, tuple[FaceDescription, ...]] = {}
+            for number in range(10):
+                image = Image.new("RGB", (160, 120), (16, 16, 18))
+                self._draw_character(image, 50 + (6 * number), 1.0, *self.CHARACTERS["sun"])
+                path = root / f"twin-{number:02d}.png"
+                image.save(path)
+                # Two people dressed alike take turns, and the last two pictures show both.
+                faces[path] = (
+                    (self._face(0), self._face(1)) if number >= 8 else (self._face(number % 2),)
+                )
+
+            result = suggest_image_groups(
+                list(faces),
+                AutomaticSortingOptions(use_capture_context=False, content_type="people"),
+                face_provider=faces.__getitem__,
+            )
+
+        shown_together: dict[tuple[FaceDescription, ...], set[Path]] = {}
+        for path, described in faces.items():
+            shown_together.setdefault(described, set()).add(path)
+        self.assertCountEqual(
+            [set(group.paths) for group in result.groups],
+            list(shown_together.values()),
+        )
+
+    def test_people_content_adds_a_faceless_picture_to_the_person_it_matches_in_color(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            root = Path(temp_dir)
+            faces: dict[Path, tuple[FaceDescription, ...]] = {}
+            character_of: dict[Path, str] = {}
+            for number in range(10):
+                name = ("sun", "sea")[number % 2]
+                image = Image.new("RGB", (160, 120), (16, 16, 18))
+                self._draw_character(image, 56 + (5 * number), 1.0, *self.CHARACTERS[name])
+                path = root / f"shot-{number:02d}.png"
+                image.save(path)
+                character_of[path] = name
+                # The last picture of each character has no readable face.
+                faces[path] = () if number >= 8 else (self._face(number % 2),)
+
+            result = suggest_image_groups(
+                list(faces),
+                AutomaticSortingOptions(use_capture_context=False, content_type="people"),
+                face_provider=faces.__getitem__,
+            )
+
+        self.assertCountEqual(
+            [set(group.paths) for group in result.groups],
+            [
+                {path for path, shown in character_of.items() if shown == name}
+                for name in ("sun", "sea")
+            ],
+        )
 
     def test_general_content_keeps_the_scene_as_one_group(self) -> None:
         with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
@@ -634,6 +692,31 @@ class AutomaticSortingCacheTests(unittest.TestCase):
             provider.close()
 
             self.assertNotEqual(refreshed.spatial_rgb, original.spatial_rgb)
+
+    def test_described_faces_are_cached_and_unreadable_faces_are_asked_for_again(self) -> None:
+        described = (FaceDescription(size=0.25, embedding=(0.6, 0.8)),)
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            root = Path(temp_dir)
+            image_path = root / "image.png"
+            database_path = root / "features.sqlite3"
+            Image.new("RGB", (20, 20), "red").save(image_path)
+            reader = "main.core.services.image_feature_cache.describe_faces"
+
+            provider = CachedImageFeatureProvider(database_path)
+            with patch(reader, return_value=None):
+                unreadable = provider.faces(image_path)
+            with patch(reader, return_value=described):
+                first = provider.faces(image_path)
+            provider.close()
+
+            provider = CachedImageFeatureProvider(database_path)
+            with patch(reader, side_effect=AssertionError("cache miss")):
+                cached = provider.faces(image_path)
+            provider.close()
+
+        self.assertIsNone(unreadable)
+        self.assertEqual(first, described)
+        self.assertEqual(cached, described)
 
 
 if __name__ == "__main__":

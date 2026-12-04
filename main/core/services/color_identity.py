@@ -2,9 +2,11 @@
 
 A costume or garment keeps its colors whether its wearer fills the frame, stands in a row
 of people, or is half out of it, while the area those colors cover changes freely. So a
-picture is described by which colors are present at all, and two pictures are compared by
-the colors they share, each weighted by how rare it is among the pictures being compared:
-a backdrop, skin, or anything else common to all of them carries no weight.
+picture is described by which colors are present, in a few coarse steps of how much, and
+two pictures are compared by what they share, each item weighted by how rare it is among
+the pictures being compared: a backdrop, skin, or anything else common to all of them
+carries no weight. Only the part of the frame a subject normally occupies is read, which
+keeps furniture and scenery along the edges out of the description.
 """
 
 from __future__ import annotations
@@ -27,8 +29,14 @@ _MIN_CHROMATIC_SATURATION = 77
 _MIN_CHROMATIC_VALUE = 51
 _VIVID_SATURATION = 153
 _LIGHT_VALUE = 128
-# Share of the frame at which a color counts as fully present.
-PRESENCE_FLOOR = 0.01
+# Shares of the read region at which a color counts as present, clearly present, and
+# dominant. A trace of black (a shadow) and a black garment then differ, while a garment
+# seen near and far still agrees on the lower steps.
+PRESENCE_FLOORS = (0.01, 0.05, 0.20)
+# The region read is the frame without these margins; a subject cut off by the frame is
+# usually cut at the bottom, so the bottom has none.
+_SIDE_MARGIN = 0.20
+_TOP_MARGIN = 0.10
 
 _HUE_INDEX = [min(HUE_BINS - 1, raw * HUE_BINS // 256) * _LEVELS_PER_HUE for raw in range(256)]
 _SATURATION_LEVEL = [2 if raw >= _VIVID_SATURATION else 0 for raw in range(256)]
@@ -42,8 +50,11 @@ _HAS_VALUE = [255 if raw >= _MIN_CHROMATIC_VALUE else 0 for raw in range(256)]
 
 
 def color_signature(image: Image.Image) -> tuple[float, ...]:
-    """Return the share of *image* covered by each color bin."""
-    hue, saturation, value = image.convert("HSV").split()
+    """Return the share of the subject region of *image* covered by each color bin."""
+    width, height = image.size
+    side = int(width * _SIDE_MARGIN)
+    region = image.crop((side, int(height * _TOP_MARGIN), width - side, height))
+    hue, saturation, value = region.convert("HSV").split()
     chromatic_index = ImageChops.add(
         hue.point(_HUE_INDEX),
         ImageChops.add(saturation.point(_SATURATION_LEVEL), value.point(_VALUE_LEVEL)),
@@ -66,10 +77,13 @@ class ColorIdentityScores:
         self._totals: list[float] = []
         if not count:
             return
+        # Rarity is squared so that the many half-common colors of a shared setting (skin,
+        # hair, furniture) cannot outvote the few rare ones that mark a garment.
         weights = []
-        for bin_index in range(SIGNATURE_BINS):
+        for bin_index in range(len(presences[0])):
             frequency = sum(presence[bin_index] for presence in presences)
-            weights.append(math.log(count / frequency) if 0.0 < frequency < count else 0.0)
+            rarity = math.log(count / frequency) if 0.0 < frequency < count else 0.0
+            weights.append(rarity * rarity)
         self._weighted = [
             [weight * value for weight, value in zip(weights, presence)] for presence in presences
         ]
@@ -93,15 +107,12 @@ class ColorIdentityScores:
 
 
 def _presence(signature: Sequence[float]) -> list[float]:
-    """Return how fully each color is present, tolerant of small hue shifts."""
-    presence = [0.0] * SIGNATURE_BINS
+    """Return how fully each color reaches each presence floor, tolerant of small hue shifts."""
+    shares = list(signature)
     for level in range(_LEVELS_PER_HUE):
-        shares = [signature[(hue * _LEVELS_PER_HUE) + level] for hue in range(HUE_BINS)]
+        ring = [signature[(hue * _LEVELS_PER_HUE) + level] for hue in range(HUE_BINS)]
         for hue in range(HUE_BINS):
-            smoothed = (
-                (0.25 * shares[hue - 1]) + (0.5 * shares[hue]) + (0.25 * shares[(hue + 1) % HUE_BINS])
+            shares[(hue * _LEVELS_PER_HUE) + level] = (
+                (0.25 * ring[hue - 1]) + (0.5 * ring[hue]) + (0.25 * ring[(hue + 1) % HUE_BINS])
             )
-            presence[(hue * _LEVELS_PER_HUE) + level] = min(1.0, smoothed / PRESENCE_FLOOR)
-    for bin_index in range(_CHROMATIC_BINS, SIGNATURE_BINS):
-        presence[bin_index] = min(1.0, signature[bin_index] / PRESENCE_FLOOR)
-    return presence
+    return [min(1.0, share / floor) for floor in PRESENCE_FLOORS for share in shares]

@@ -34,16 +34,19 @@ main/
 │       ├── bulk_duplicate_finder.py
 │       ├── color_identity.py
 │       ├── duplicate_finder.py
+│       ├── face_identity.py
 │       ├── file_move_service.py
 │       ├── image_discovery.py
 │       ├── image_feature_cache.py
 │       ├── image_preview.py
+│       ├── people_recognition.py
 │       ├── rename_executor.py
 │       ├── rename_planner.py
 │       ├── seriation.py
 │       ├── set_analysis.py
 │       ├── subject_analysis.py
 │       └── trash_service.py
+├── face_models/
 └── ui/
     ├── action_bar.py
     ├── app_identity.py
@@ -70,6 +73,9 @@ Python 3.10 or newer is required. Dependencies (`main/requirements.txt`):
 - `PySide6>=6.5.3`
 - `Pillow>=10.3.0`
 - `Send2Trash>=1.8.0`
+- `opencv-python-headless>=4.12,<5`, used only by Automatic Sorting to recognize faces in the People content type. The app runs without it and then tells people apart by color alone
+
+`main/face_models/` holds the two models OpenCV runs for that, both from the OpenCV Model Zoo and each next to its license text: the YuNet face detector (MIT) and the SFace face recognizer (Apache 2.0).
 
 Install dependencies:
 
@@ -110,9 +116,14 @@ The app has four user-facing tracks:
 - Within each block, follow the subject’s movement across the frame or toward the camera. When movement is unclear, a consistent change in the share of pixels matching the subject’s skin tone can guide the order, from low to high. The same measure can order distinct blocks. Visual continuity provides the fallback.
 - When capture context is enabled, capture time, GPS location, and filename family add small weights to the pair similarity score; visual features carry most of the weight
 - Choose the direction of an arranged group by majority over all image pairs: reliable capture times when available, otherwise discovery order. Direction can reverse a group but never reorders it
-- **General** uses all of these cues. **Animation** follows visual continuity and movement and can join consecutive scenes. **People** keeps scenes separate and uses distinctive colors to group portraits and place group shots near the people they include. Common backdrop colors carry no weight (`core/services/color_identity.py`).
+- **General** uses all of these cues. **Animation** follows visual continuity and movement and can join consecutive scenes. **People** forms scenes across frame orientations, skips scene joining, and groups portraits by who appears in them.
+  - The bundled face models check other orientations when an upright detection is uncertain (`core/services/face_identity.py`). Recognition requires recurring faces, excludes small background faces, and keeps people in the same frame distinct. Weak matches are discarded. See `core/services/people_recognition.py`.
+  - Solo portraits and recurring combinations each form a group across locations. Groups with people in common sit together. Combinations seen only once share a final group.
+  - A frame with no recognized face can join a group if its three closest color matches in the scene agree. Remaining frames are grouped by color within each scene. This also works when face recognition is unavailable.
+  - Color matching emphasizes distinctive colors around the subject and downweights colors shared across the scene. Coarse area estimates accommodate changes in framing. Group shots sit near the corresponding portraits, and a group can split again if distinct palettes emerge (`core/services/color_identity.py`).
+  - Within each group, frames are arranged by scene and then by subject palette. Movement and changes in tone can refine the sequence.
 - Choose Tight, Balanced, or Broad grouping strength
-- Cache extracted image features in the app-data folder so unchanged images analyze faster on later runs
+- Cache extracted image features and face descriptions in the app-data folder so unchanged images analyze faster on later runs
 - Review suggested visual groups as thumbnail strips
 - Reorder whole group blocks before applying
 - Append approved groups to **Sequence** without rearranging existing Sequence items

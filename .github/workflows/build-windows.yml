@@ -54,6 +54,7 @@ jobs:
             --name ImageSequencer `
             --icon main/ui/assets/app-icon.ico `
             --add-data "main/ui/assets:main/ui/assets" `
+            --add-data "main/face_models:main/face_models" `
             --hidden-import send2trash `
             image_sequencer.py
 

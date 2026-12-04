@@ -133,6 +133,7 @@ class AutomaticSortingWorker(BaseWorker):
                 self.paths,
                 self.options,
                 feature_provider=feature_provider,
+                face_provider=feature_provider.faces,
                 progress_callback=self._emit_phase_progress,
                 cancel_callback=self.is_cancel_requested,
             )

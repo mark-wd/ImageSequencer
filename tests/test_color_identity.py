@@ -23,10 +23,10 @@ class ColorIdentityScoresTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scores = ColorIdentityScores(
             [
-                _picture(((10, 10, 70, 80), RED)),  # 0: red subject filling the frame
-                _picture(((60, 50, 74, 70), RED)),  # 1: the same red, small and elsewhere
-                _picture(((10, 10, 70, 80), BLUE)),  # 2: blue subject
-                _picture(((8, 40, 24, 70), RED), ((60, 40, 76, 70), BLUE)),  # 3: both
+                _picture(((24, 14, 70, 80), RED)),  # 0: red subject filling the frame
+                _picture(((56, 50, 70, 70), RED)),  # 1: the same red, small and elsewhere
+                _picture(((24, 14, 70, 80), BLUE)),  # 2: blue subject
+                _picture(((24, 40, 40, 70), RED), ((56, 40, 72, 70), BLUE)),  # 3: both
             ]
         )
 

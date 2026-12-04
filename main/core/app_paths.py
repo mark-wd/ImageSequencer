@@ -18,6 +18,11 @@ def package_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def face_models_dir() -> Path:
+    """Return the folder of bundled face detection and recognition models."""
+    return package_root() / "face_models"
+
+
 def app_data_dir() -> Path:
     """Return the user-writable application data directory."""
     return _platform_appdata_base_dir() / APP_DIR_NAME
