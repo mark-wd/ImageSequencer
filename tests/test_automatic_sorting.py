@@ -16,6 +16,7 @@ from main.core.services.automatic_sorting import (
     ImageGroupingFeatures,
     _cluster_features,
     _order_group_indices,
+    _stitch_progressions,
     extract_image_grouping_features,
     grouping_similarity,
     overall_tone_similarity,
@@ -141,6 +142,27 @@ class AutomaticSortingIntragroupOrderTests(unittest.TestCase):
 
         self.assertEqual(ordered, [0, 2, 1, 3])
 
+    def test_direction_follows_most_of_the_path_not_its_two_ends(self) -> None:
+        features = [
+            _feature(Path(name))
+            for name in ("b.jpg", "c.jpg", "d.jpg", "e.jpg", "a.jpg")
+        ]
+
+        def scores_for_chain(left, right, **_kwargs) -> float:
+            return 0.96 if abs(ord(left.path.stem) - ord(right.path.stem)) == 1 else 0.20
+
+        with patch(
+            "main.core.services.automatic_sorting.grouping_similarity",
+            side_effect=scores_for_chain,
+        ):
+            ordered = _order_group_indices(
+                [0, 1, 2, 3, 4],
+                features,
+                use_capture_context=False,
+            )
+
+        self.assertEqual(ordered, [4, 0, 1, 2, 3])
+
     def test_equal_affinities_preserve_discovery_order(self) -> None:
         features = [_feature(Path(f"{index}.jpg")) for index in range(4)]
         with patch(
@@ -176,6 +198,123 @@ class AutomaticSortingIntragroupOrderTests(unittest.TestCase):
                 use_capture_context=False,
                 cancel_callback=lambda: True,
             )
+
+class _FixedPairScores:
+    def __init__(self, score) -> None:
+        self.score = score
+
+
+class AutomaticSortingStitchTests(unittest.TestCase):
+    def test_groups_cut_from_one_progression_are_joined_end_to_end(self) -> None:
+        scores = _FixedPairScores(lambda left, right: 0.97 - (0.04 * abs(left - right)))
+
+        stitched = _stitch_progressions([[3, 2, 1, 0], [4, 5, 6, 7]], 0.80, scores)
+
+        self.assertEqual(len(stitched), 1)
+        path, joined = stitched[0]
+        self.assertTrue(joined)
+        self.assertIn(path, ([0, 1, 2, 3, 4, 5, 6, 7], [7, 6, 5, 4, 3, 2, 1, 0]))
+
+    def test_groups_that_merely_look_alike_stay_separate(self) -> None:
+        def score(left: int, right: int) -> float:
+            same_group = (left < 4) == (right < 4)
+            return 0.97 - (0.04 * abs(left - right)) if same_group else 0.81
+
+        paths = [[0, 1, 2, 3], [4, 5, 6, 7]]
+
+        stitched = _stitch_progressions(paths, 0.80, _FixedPairScores(score))
+
+        self.assertEqual(stitched, [(paths[0], False), (paths[1], False)])
+
+
+class AutomaticSortingSubjectOrderTests(unittest.TestCase):
+    SKIN = (224, 172, 140)
+    BACKDROP = (186, 190, 198)
+    POSES = ("down", "left", "right", "both")
+    OPTIONS = AutomaticSortingOptions(grouping_strength="balanced", use_capture_context=False)
+
+    @classmethod
+    def _draw_figure(
+        cls,
+        image: Image.Image,
+        center: int,
+        shirt: tuple[int, int, int],
+        covered: float,
+        pose: str,
+    ) -> None:
+        """Draw a figure whose shirt covers the top *covered* share of its body."""
+        drawing = ImageDraw.Draw(image)
+        drawing.rectangle((center - 12, 44, center + 12, 112), fill=cls.SKIN)
+        if covered > 0.0:
+            drawing.rectangle((center - 13, 44, center + 13, 44 + int(68 * covered)), fill=shirt)
+        drawing.ellipse((center - 9, 24, center + 9, 44), fill=cls.SKIN)
+        if pose in ("left", "both"):
+            drawing.rectangle((center - 44, 46, center - 14, 56), fill=cls.SKIN)
+        if pose in ("right", "both"):
+            drawing.rectangle((center + 14, 46, center + 44, 56), fill=cls.SKIN)
+        if pose == "down":
+            drawing.rectangle((center - 22, 46, center - 14, 92), fill=cls.SKIN)
+            drawing.rectangle((center + 14, 46, center + 22, 92), fill=cls.SKIN)
+
+    def test_subject_crossing_a_fixed_scene_is_ordered_along_its_movement(self) -> None:
+        steps = [3, 0, 6, 2, 7, 1, 5, 4]
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            step_of = {}
+            for number, step in enumerate(steps):
+                image = Image.new("RGB", (160, 120), (120, 130, 150))
+                drawing = ImageDraw.Draw(image)
+                drawing.rectangle((0, 84, 160, 120), fill=(70, 80, 70))
+                drawing.rectangle((8, 8, 52, 44), fill=(40, 120, 90))
+                drawing.rectangle((96, 14, 150, 60), fill=(200, 190, 60))
+                drawing.rectangle((60, 30, 84, 70), fill=(60, 60, 140))
+                drawing.rectangle((10 + 18 * step, 56, 24 + 18 * step, 104), fill=(200, 40, 60))
+                path = Path(temp_dir) / f"move-{number}.png"
+                image.save(path)
+                step_of[path] = step
+
+            result = suggest_image_groups(list(step_of), self.OPTIONS)
+
+        self.assertEqual(len(result.groups), 1)
+        ordered_steps = [step_of[path] for path in result.groups[0].paths]
+        self.assertIn(ordered_steps, (sorted(steps), sorted(steps, reverse=True)))
+
+    def test_images_with_the_same_subject_colors_stay_together(self) -> None:
+        shirts = {"white": (236, 236, 232), "black": (28, 28, 32), "red": (190, 40, 46)}
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            shirt_of = {}
+            for pose, center in zip(self.POSES, (60, 100, 72, 88)):
+                for name, color in shirts.items():
+                    image = Image.new("RGB", (160, 120), self.BACKDROP)
+                    self._draw_figure(image, center, color, 0.5, pose)
+                    path = Path(temp_dir) / f"outfit-{len(shirt_of):02d}.png"
+                    image.save(path)
+                    shirt_of[path] = name
+
+            result = suggest_image_groups(list(shirt_of), self.OPTIONS)
+
+        self.assertEqual(len(result.groups), 1)
+        ordered_shirts = [shirt_of[path] for path in result.groups[0].paths]
+        self.assertEqual(len(ordered_shirts), len(shirt_of))
+        changes = sum(1 for left, right in zip(ordered_shirts, ordered_shirts[1:]) if left != right)
+        self.assertEqual(changes, len(shirts) - 1)
+
+    def test_subject_tone_share_orders_frames_across_poses(self) -> None:
+        covers = [0.4, 1.0, 0.0, 0.8, 0.2, 0.6, 0.9, 0.3]
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            cover_of = {}
+            for number, covered in enumerate(covers):
+                image = Image.new("RGB", (160, 120), self.BACKDROP)
+                self._draw_figure(image, 80, (150, 150, 156), covered, self.POSES[number % 4])
+                path = Path(temp_dir) / f"exposure-{number}.png"
+                image.save(path)
+                cover_of[path] = covered
+
+            result = suggest_image_groups(list(cover_of), self.OPTIONS)
+
+        self.assertEqual(len(result.groups), 1)
+        ordered_covers = [cover_of[path] for path in result.groups[0].paths]
+        self.assertEqual(ordered_covers, sorted(covers, reverse=True))
+
 
 class AutomaticSortingToneRescueTests(unittest.TestCase):
     def test_tone_rescue_does_not_bridge_a_base_incompatible_image(self) -> None:

@@ -39,7 +39,9 @@ main/
 │       ├── image_preview.py
 │       ├── rename_executor.py
 │       ├── rename_planner.py
+│       ├── seriation.py
 │       ├── set_analysis.py
+│       ├── subject_analysis.py
 │       └── trash_service.py
 └── ui/
     ├── action_bar.py
@@ -99,10 +101,14 @@ The app has four user-facing tracks:
 
 - Analyze the images currently in **Discovered**
 - Preserve the normal similarity calculation while using a separate, conservative chromatic-tone rescue pass for near-threshold relationships
-- After membership is fixed, optimize adjacency inside each group using the existing similarity score without moving images between groups
-- Retain discovery order when the proposed path does not improve average adjacent similarity meaningfully
+- After membership is fixed, arrange each group as a progression using the existing similarity score: a nearest-neighbor path and a spectral sweep (`core/services/seriation.py`) compete, and the one that reads as the cleaner progression wins
+- Retain discovery order when the proposed path does not improve average adjacent similarity meaningfully, or when discovery order is already the cleanest progression
+- Join groups end to end when they are consecutive pieces of one gradual progression (a long pan or walk that the grouping threshold cut apart); groups that merely look alike stay separate
+- Estimate the subject of each group from small thumbnails with Pillow only (`core/services/subject_analysis.py`): what changes against the group's shared background under a fixed viewpoint, or what stands out from a plain backdrop. No estimate means the group keeps its visual order
+- Keep frames together when their subjects share a distinct palette, as with a change of wardrobe against the same backdrop.
+- Within each block, follow the subject’s movement across the frame or toward the camera. When movement is unclear, a consistent change in the share of pixels matching the subject’s skin tone can guide the order, from low to high. The same measure can order distinct blocks. Visual continuity provides the fallback.
 - When capture context is enabled, capture time, GPS location, and filename family add small weights to the pair similarity score; visual features carry most of the weight
-- Use reliable capture times to orient an accepted visual path; capture time can reverse a group's direction but never reorders it
+- Choose the direction of an arranged group by majority over all image pairs: reliable capture times when available, otherwise discovery order. Direction can reverse a group but never reorders it
 - Choose Tight, Balanced, or Broad grouping strength
 - Cache extracted image features in the app-data folder so unchanged images analyze faster on later runs
 - Review suggested visual groups as thumbnail strips

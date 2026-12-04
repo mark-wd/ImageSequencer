@@ -26,3 +26,6 @@ dist/
 .claude/
 .codex/
 *.code-workspace
+
+# Screenshot sample kit generator and its output (local only)
+docs/screenshots/

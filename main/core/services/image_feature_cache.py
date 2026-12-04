@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 import sqlite3
@@ -125,6 +126,7 @@ def _features_to_payload(features: ImageGroupingFeatures) -> dict[str, object]:
         "captured_at": features.captured_at,
         "gps": features.gps,
         "filename_family": features.filename_family,
+        "subject_sample": base64.b64encode(features.subject_sample).decode("ascii"),
     }
 
 
@@ -151,4 +153,5 @@ def _features_from_payload(path: Path, payload: dict[str, object]) -> ImageGroup
         ),
         gps=gps,
         filename_family=str(payload.get("filename_family", "")),
+        subject_sample=base64.b64decode(str(payload["subject_sample"]), validate=True),
     )

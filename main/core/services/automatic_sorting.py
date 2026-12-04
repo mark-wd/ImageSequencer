@@ -1,4 +1,4 @@
-"""Suggest visually coherent image groups without claiming a final narrative order."""
+"""Suggest visually coherent image groups and arrange each along its likeliest progression."""
 
 from __future__ import annotations
 
@@ -18,10 +18,17 @@ from PIL import ExifTags, Image
 from ..exceptions import OperationCancelledError
 from ..models import AutomaticSortingOptions, AutomaticSortingResult, SuggestedImageGroup
 from .image_preview import open_oriented_preview
+from .seriation import progression_cost, spectral_order
+from .subject_analysis import (
+    SUBJECT_SAMPLE_SIZE,
+    SubjectObservation,
+    analyze_group_subjects,
+    palette_similarity,
+)
 
 
 RESAMPLE_BILINEAR = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
-EXTRACTOR_VERSION = "visual-v4-capture-time"
+EXTRACTOR_VERSION = "visual-v5-subject-sample"
 GROUPING_THRESHOLDS = {
     "tight": 0.86,
     "balanced": 0.79,
@@ -40,6 +47,44 @@ ORDERING_MAX_STARTS = 8
 ORDERING_TWO_OPT_PASSES = 3
 MIN_ORDERING_AVERAGE_GAIN = 0.015
 MIN_DIRECTION_TIME_COVERAGE = 0.60
+# How far below the grouping threshold two groups joined end to end may score, both as
+# whole groups on average and for the images next to the junction.
+STITCH_SUPPORT_SLACK = 0.08
+# How far the junction of two joined groups has to stand out from their average similarity.
+MIN_STITCH_JUNCTION_GAP = 0.05
+# How strongly similarity between two joined groups has to fall with distance from the
+# junction, as a negative correlation.
+MIN_STITCH_DECAY = 0.5
+MIN_AXIS_MEMBERS = 4
+# Share of the subject's positional variance that must lie along one line.
+MIN_MOVEMENT_LINEARITY = 0.85
+# Minimum spread of subject positions along that line, in frame units.
+MIN_MOVEMENT_SPREAD = 0.06
+# The same spread relative to the subject's own extent. A subject that shifts by less than
+# this is changing pose or scale, not travelling.
+MIN_MOVEMENT_TRAVEL = 0.75
+# Minimum spread of the logarithm of subject size for an approach or retreat.
+MIN_SCALE_SPREAD = 0.30
+MIN_TONE_SPREAD_IN_BLOCK = 0.12
+MIN_TONE_SPREAD_BETWEEN_BLOCKS = 0.08
+# Skin-tone coverage is a share of the subject, so image by image it compares only between
+# subjects framed alike. This is the largest ratio between their sizes.
+MAX_TONE_SIZE_RATIO = 1.6
+# Block detection compares every pair of palettes, so it is limited to moderate groups.
+MAX_SUBJECT_COLOR_BLOCK_MEMBERS = 400
+SUBJECT_COLOR_BLOCK_THRESHOLD = 0.80
+# An image is ambiguous when a palette from another block comes this close to both the
+# block threshold and its weakest match inside its own block. Blocks cut from a gradual
+# palette change are ambiguous at every cut, unlike distinct outfits.
+SUBJECT_COLOR_BLOCK_GAP = 0.05
+MAX_AMBIGUOUS_BLOCK_SHARE = 0.15
+MIN_SUBJECT_COLOR_BLOCK_COVERAGE = 0.60
+
+REASON_VISUAL_CONTINUITY = "arranged for visual continuity"
+REASON_SUBJECT_MOVEMENT = "ordered along the subject's movement"
+REASON_TONE_PROGRESSION = "ordered by changes in the subject's palette"
+REASON_SUBJECT_COLORS = "kept matching subject colors together"
+REASON_JOINED_SEQUENCE = "joined into one continuous sequence"
 # Weights for histogram, spatial RGB, content profile, spatial luma, aspect, and edge
 # similarity, in that order.
 _VISUAL_WEIGHTS = (0.30, 0.20, 0.20, 0.15, 0.10, 0.05)
@@ -106,6 +151,8 @@ class ImageGroupingFeatures:
     captured_at: float | None = None
     gps: tuple[float, float] | None = None
     filename_family: str = ""
+    # SUBJECT_SAMPLE_SIZE square RGB thumbnail for the group-level subject analysis.
+    subject_sample: bytes = b""
 
 
 def suggest_image_groups(
@@ -162,21 +209,45 @@ def suggest_image_groups(
     uncertain_paths = tuple(
         feature.path for index, feature in enumerate(features) if index not in grouped_indices
     )
-    suggested_groups_list: list[SuggestedImageGroup] = []
-    for group in groups_by_index:
-        ordered_group = _order_group_indices(
+    visual_paths = [
+        _order_group_indices(
             group,
             features,
             use_capture_context=normalized_options.use_capture_context,
             cancel_callback=cancel_callback,
             pair_scores=pair_scores,
         )
+        for group in groups_by_index
+    ]
+    suggested_groups_list: list[SuggestedImageGroup] = []
+    for visual_path, joined in _stitch_progressions(
+        visual_paths,
+        threshold,
+        pair_scores,
+        cancel_callback,
+    ):
+        if joined:
+            visual_path = _orient_group_path(
+                visual_path,
+                features,
+                use_capture_context=normalized_options.use_capture_context,
+            )
+        ordered_group, ordering_reasons = _arrange_group(
+            sorted(visual_path),
+            features,
+            use_capture_context=normalized_options.use_capture_context,
+            cancel_callback=cancel_callback,
+            pair_scores=pair_scores,
+            visual_path=visual_path,
+        )
+        if joined:
+            ordering_reasons = (*ordering_reasons, REASON_JOINED_SEQUENCE)
         suggested_groups_list.append(
             _build_suggested_group(
                 ordered_group,
                 features,
                 normalized_options.use_capture_context,
-                visually_ordered=ordered_group != group,
+                ordering_reasons=ordering_reasons,
                 pair_scores=pair_scores,
             )
         )
@@ -208,6 +279,10 @@ def extract_image_grouping_features(path: Path) -> ImageGroupingFeatures:
         color_histogram, content_profile = _color_descriptors(sample_hsv)
         tone_chroma, tone_strength = _overall_tone_descriptor(sample, sample_hsv)
         edge_density = _edge_density(sample_luma.resize((16, 16), RESAMPLE_BILINEAR))
+        subject_sample = sample.resize(
+            (SUBJECT_SAMPLE_SIZE, SUBJECT_SAMPLE_SIZE),
+            RESAMPLE_BILINEAR,
+        ).tobytes()
         captured_at = _capture_timestamp(exif)
         gps = _gps_coordinates(exif)
 
@@ -224,6 +299,7 @@ def extract_image_grouping_features(path: Path) -> ImageGroupingFeatures:
         captured_at=captured_at,
         gps=gps,
         filename_family=_filename_family(path),
+        subject_sample=subject_sample,
     )
 
 
@@ -354,9 +430,30 @@ def _cluster_features(
     cancel_callback: Callable[[], bool] | None,
     pair_scores: _PairScores | None = None,
 ) -> list[list[int]]:
-    count = len(features)
     if pair_scores is None:
         pair_scores = _PairScores(features, use_capture_context=use_capture_context)
+    return _cluster_by_pair_scores(
+        len(features),
+        pair_scores,
+        threshold=threshold,
+        tone_rescue_margin=tone_rescue_margin,
+        tone_rescue_threshold=tone_rescue_threshold,
+        progress_callback=progress_callback,
+        cancel_callback=cancel_callback,
+    )
+
+
+def _cluster_by_pair_scores(
+    count: int,
+    pair_scores,
+    *,
+    threshold: float,
+    tone_rescue_margin: float,
+    tone_rescue_threshold: float,
+    progress_callback: Callable[[str, int, int], None] | None,
+    cancel_callback: Callable[[], bool] | None,
+) -> list[list[int]]:
+    """Cluster items 0..count-1 using *pair_scores*' ``score`` and ``tone`` pair lookups."""
     score_for_pair = pair_scores.score
     tone_score_for_pair = pair_scores.tone
     neighbor_heaps: list[list[tuple[float, int]]] = [[] for _ in range(count)]
@@ -485,7 +582,7 @@ def _build_suggested_group(
     features: Sequence[ImageGroupingFeatures],
     use_capture_context: bool,
     *,
-    visually_ordered: bool = False,
+    ordering_reasons: Sequence[str] = (),
     pair_scores: _PairScores | None = None,
 ) -> SuggestedImageGroup:
     if pair_scores is None:
@@ -501,8 +598,7 @@ def _build_suggested_group(
     tone_scores = [pair_scores.tone(left, right) for left, right in group_pairs]
     if tone_scores and (sum(tone_scores) / len(tone_scores)) >= 0.90:
         reasons.append("strong shared overall tone")
-    if visually_ordered:
-        reasons.append("arranged for visual continuity")
+    reasons.extend(ordering_reasons)
     timestamps = [features[index].captured_at for index in indices]
     known_timestamps = [value for value in timestamps if value is not None]
     if len(known_timestamps) >= 2 and max(known_timestamps) - min(known_timestamps) <= 3600:
@@ -517,6 +613,439 @@ def _build_suggested_group(
     )
 
 
+def _stitch_progressions(
+    paths: Sequence[list[int]],
+    threshold: float,
+    pair_scores: _PairScores,
+    cancel_callback: Callable[[], bool] | None = None,
+) -> list[tuple[list[int], bool]]:
+    """Join groups whose visual paths continue into each other end to end.
+
+    Clustering caps how different two members of one group may be, which cuts a long
+    gradual progression into consecutive groups. Returns one path per resulting group and
+    whether it was joined from several; a joined path runs through its groups' own paths
+    in chain order.
+    """
+    links = [
+        link
+        for left in range(len(paths))
+        for right in range(left + 1, len(paths))
+        for link in _progression_links(left, right, paths, threshold, pair_scores, cancel_callback)
+    ]
+
+    # Each end joins at most one other end and no chain may close on itself, so the result
+    # is a set of open chains.
+    links.sort(key=lambda link: (-link[0], *link[1:]))
+    chain_ids = list(range(len(paths)))
+    joined_ends: dict[tuple[int, int], tuple[int, int]] = {}
+    for _, left, left_end, right, right_end in links:
+        if (left, left_end) in joined_ends or (right, right_end) in joined_ends:
+            continue
+        left_chain, right_chain = chain_ids[left], chain_ids[right]
+        if left_chain == right_chain:
+            continue
+        joined_ends[(left, left_end)] = (right, right_end)
+        joined_ends[(right, right_end)] = (left, left_end)
+        chain_ids = [left_chain if chain == right_chain else chain for chain in chain_ids]
+
+    stitched: list[tuple[list[int], bool]] = []
+    walked: set[int] = set()
+    for start in range(len(paths)):
+        linked_ends = [end for end in (0, -1) if (start, end) in joined_ends]
+        if not linked_ends:
+            stitched.append((paths[start], False))
+            continue
+        if start in walked or len(linked_ends) == 2:
+            continue  # Reached when its chain is walked from one of the chain's two ends.
+        chain_path: list[int] = []
+        group, entry_end, exit_end = start, None, linked_ends[0]
+        while True:
+            walked.add(group)
+            # A group is read away from the end it was entered at, towards the end it
+            # leaves by.
+            reads_forward = entry_end == 0 if entry_end is not None else exit_end == -1
+            chain_path.extend(paths[group] if reads_forward else reversed(paths[group]))
+            if exit_end is None:
+                break
+            group, entry_end = joined_ends[(group, exit_end)]
+            exit_end = next(
+                (end for end in (0, -1) if end != entry_end and (group, end) in joined_ends),
+                None,
+            )
+        stitched.append((chain_path, True))
+    stitched.sort(key=lambda item: min(item[0]))
+    return stitched
+
+
+def _progression_links(
+    left: int,
+    right: int,
+    paths: Sequence[list[int]],
+    threshold: float,
+    pair_scores: _PairScores,
+    cancel_callback: Callable[[], bool] | None,
+) -> list[tuple[float, int, int, int, int]]:
+    """Return the ends at which two groups read as one progression, with junction scores.
+
+    A progression that clustering cut in two leaves a recognizable trace: an end image of
+    one group closely matches an end image of the other, the images next to that junction
+    agree as well, and similarity between the groups falls steadily with distance from the
+    junction. Lookalike groups also have a best-matching pair of ends, but it barely
+    stands out from their average and nothing decays away from it.
+    """
+    score = pair_scores.score
+    support_floor = threshold - STITCH_SUPPORT_SLACK
+    left_path, right_path = paths[left], paths[right]
+    links: list[tuple[float, int, int, int, int]] = []
+    average: float | None = None
+    for left_end in (0, -1):
+        for right_end in (0, -1):
+            junction = score(left_path[left_end], right_path[right_end])
+            if junction < threshold:
+                continue
+            left_inner = left_path[1 if left_end == 0 else -2]
+            right_inner = right_path[1 if right_end == 0 else -2]
+            support = (
+                score(left_path[left_end], right_inner)
+                + score(left_inner, right_path[right_end])
+                + score(left_inner, right_inner)
+            ) / 3.0
+            if support < support_floor:
+                continue
+
+            _raise_if_cancelled(cancel_callback)
+            from_left_junction = left_path if left_end == 0 else left_path[::-1]
+            from_right_junction = right_path if right_end == 0 else right_path[::-1]
+            distances: list[int] = []
+            cross_scores: list[float] = []
+            for left_distance, left_image in enumerate(from_left_junction):
+                for right_distance, right_image in enumerate(from_right_junction):
+                    distances.append(left_distance + right_distance)
+                    cross_scores.append(score(left_image, right_image))
+            if average is None:
+                average = sum(cross_scores) / len(cross_scores)
+            if average < support_floor:
+                return []
+            if (
+                junction - average >= MIN_STITCH_JUNCTION_GAP
+                and _correlation(distances, cross_scores) <= -MIN_STITCH_DECAY
+            ):
+                links.append((junction, left, left_end, right, right_end))
+    return links
+
+
+def _correlation(left: Sequence[float], right: Sequence[float]) -> float:
+    count = len(left)
+    left_mean = sum(left) / count
+    right_mean = sum(right) / count
+    left_spread = sum((value - left_mean) ** 2 for value in left)
+    right_spread = sum((value - right_mean) ** 2 for value in right)
+    if left_spread <= 0.0 or right_spread <= 0.0:
+        return 0.0
+    covariance = sum(
+        (left_value - left_mean) * (right_value - right_mean)
+        for left_value, right_value in zip(left, right)
+    )
+    return covariance / math.sqrt(left_spread * right_spread)
+
+
+def _arrange_group(
+    indices: list[int],
+    features: Sequence[ImageGroupingFeatures],
+    *,
+    use_capture_context: bool,
+    cancel_callback: Callable[[], bool] | None = None,
+    pair_scores: _PairScores | None = None,
+    visual_path: list[int] | None = None,
+) -> tuple[list[int], tuple[str, ...]]:
+    """Order a fixed group and report why, without changing its membership.
+
+    Frames with similar subject palettes form blocks. Within each block, prefer a clear movement axis, then a change in tone share, then visual continuity.
+
+    Supply *indices* in discovery order. Pass *visual_path* to reuse a previously computed path.
+    """
+    if pair_scores is None:
+        pair_scores = _PairScores(features, use_capture_context=use_capture_context, memoize=False)
+
+    def visual_path_of(block: list[int]) -> list[int]:
+        return _order_group_indices(
+            block,
+            features,
+            use_capture_context=use_capture_context,
+            cancel_callback=cancel_callback,
+            pair_scores=pair_scores,
+        )
+
+    def order_block(block: list[int], block_path: list[int]) -> tuple[list[int], str | None]:
+        return _order_block(
+            block,
+            block_path,
+            subjects,
+            features,
+            use_capture_context=use_capture_context,
+        )
+
+    if visual_path is None:
+        visual_path = visual_path_of(indices)
+    subjects = _observe_subjects(indices, features, cancel_callback)
+    blocks = _subject_color_blocks(indices, subjects, cancel_callback)
+    if len(blocks) == 1:
+        ordered, reason = order_block(indices, visual_path)
+        return ordered, ((reason,) if reason else ())
+
+    reasons = [REASON_SUBJECT_COLORS]
+    ordered_blocks: list[list[int]] = []
+    for block in blocks:
+        ordered, reason = order_block(block, visual_path_of(block))
+        ordered_blocks.append(ordered)
+        if reason and reason not in reasons:
+            reasons.append(reason)
+    arranged_blocks, by_tone_share = _order_blocks(
+        ordered_blocks,
+        subjects,
+        pair_scores,
+        cancel_callback,
+    )
+    if by_tone_share and REASON_TONE_PROGRESSION not in reasons:
+        reasons.append(REASON_TONE_PROGRESSION)
+    return [index for block in arranged_blocks for index in block], tuple(reasons)
+
+
+def _observe_subjects(
+    indices: Sequence[int],
+    features: Sequence[ImageGroupingFeatures],
+    cancel_callback: Callable[[], bool] | None,
+) -> dict[int, SubjectObservation]:
+    observations = analyze_group_subjects(
+        [features[index].subject_sample for index in indices],
+        checkpoint=lambda: _raise_if_cancelled(cancel_callback),
+    )
+    if observations is None:
+        return {}
+    return dict(zip(indices, observations))
+
+
+class _PaletteScores:
+    """Pair lookups over subject palettes, in the shape the clustering routine consumes."""
+
+    def __init__(self, palettes: Sequence[Sequence[float]]) -> None:
+        self._palettes = palettes
+        self._scores: dict[tuple[int, int], float] = {}
+
+    def score(self, left_index: int, right_index: int) -> float:
+        key = (left_index, right_index) if left_index < right_index else (right_index, left_index)
+        value = self._scores.get(key)
+        if value is None:
+            value = palette_similarity(self._palettes[key[0]], self._palettes[key[1]])
+            self._scores[key] = value
+        return value
+
+    def tone(self, left_index: int, right_index: int) -> float:
+        return 0.0
+
+
+def _subject_color_blocks(
+    indices: list[int],
+    subjects: dict[int, SubjectObservation],
+    cancel_callback: Callable[[], bool] | None,
+) -> list[list[int]]:
+    """Split a group into blocks of images whose subject shows the same colors.
+
+    Returns the whole group as one block unless the palettes form clearly separate clusters.
+    """
+    whole_group = [list(indices)]
+    count = len(indices)
+    if not MIN_AXIS_MEMBERS <= count <= MAX_SUBJECT_COLOR_BLOCK_MEMBERS or not subjects:
+        return whole_group
+    palettes = [subjects[index].palette for index in indices]
+    if any(palette is None for palette in palettes):
+        return whole_group
+
+    scores = _PaletteScores(palettes)
+    clusters = _cluster_by_pair_scores(
+        count,
+        scores,
+        threshold=SUBJECT_COLOR_BLOCK_THRESHOLD,
+        tone_rescue_margin=0.0,
+        tone_rescue_threshold=1.0,
+        progress_callback=None,
+        cancel_callback=cancel_callback,
+    )
+    clustered = {position for cluster in clusters for position in cluster}
+    if len(clustered) < MIN_SUBJECT_COLOR_BLOCK_COVERAGE * count:
+        return whole_group
+    blocks = clusters + [[position] for position in range(count) if position not in clustered]
+    if len(blocks) < 2:
+        return whole_group
+
+    block_of = {position: number for number, block in enumerate(blocks) for position in block}
+    ambiguous = 0
+    for position in range(count):
+        _raise_if_cancelled(cancel_callback)
+        own_match = min(
+            (
+                scores.score(position, other)
+                for other in blocks[block_of[position]]
+                if other != position
+            ),
+            default=0.0,
+        )
+        own_match = max(own_match, SUBJECT_COLOR_BLOCK_THRESHOLD)
+        if any(
+            block_of[other] != block_of[position]
+            and scores.score(position, other) >= own_match - SUBJECT_COLOR_BLOCK_GAP
+            for other in range(count)
+        ):
+            ambiguous += 1
+    if ambiguous > MAX_AMBIGUOUS_BLOCK_SHARE * count:
+        return whole_group
+
+    blocks.sort(key=lambda block: block[0])
+    return [[indices[position] for position in block] for block in blocks]
+
+
+def _order_blocks(
+    blocks: list[list[int]],
+    subjects: dict[int, SubjectObservation],
+    pair_scores: _PairScores,
+    cancel_callback: Callable[[], bool] | None,
+) -> tuple[list[list[int]], bool]:
+    """Order blocks and report whether their median tone shares determined the sequence."""
+    first_seen = [min(block) for block in blocks]
+    tone_shares = [
+        sorted(
+            subjects[index].tone_share
+            for index in block
+            if subjects[index].tone_share is not None
+        )
+        for block in blocks
+    ]
+    if all(len(values) == len(block) for values, block in zip(tone_shares, blocks)):
+        medians = [values[(len(values) - 1) // 2] for values in tone_shares]
+        if max(medians) - min(medians) >= MIN_TONE_SPREAD_BETWEEN_BLOCKS:
+            order = sorted(
+                range(len(blocks)),
+                key=lambda number: (medians[number], first_seen[number]),
+            )
+            return [blocks[number] for number in order], True
+
+    block_count = len(blocks)
+    similarities = [array("d", [1.0]) * block_count for _ in range(block_count)]
+    for left in range(block_count):
+        _raise_if_cancelled(cancel_callback)
+        for right in range(left + 1, block_count):
+            cross_scores = [
+                pair_scores.score(left_index, right_index)
+                for left_index in blocks[left]
+                for right_index in blocks[right]
+            ]
+            similarities[left][right] = similarities[right][left] = (
+                sum(cross_scores) / len(cross_scores)
+            )
+    path = _visual_path_positions(similarities, first_seen, cancel_callback)
+    if path is None:
+        return list(blocks), False
+    if _reads_backwards([first_seen[position] for position in path]):
+        path.reverse()
+    return [blocks[position] for position in path], False
+
+
+def _order_block(
+    block: list[int],
+    visual_path: list[int],
+    subjects: dict[int, SubjectObservation],
+    features: Sequence[ImageGroupingFeatures],
+    *,
+    use_capture_context: bool,
+) -> tuple[list[int], str | None]:
+    """Order one block along a subject axis when one is clear, else along *visual_path*."""
+    if len(block) >= 3 and subjects:
+        movement = _movement_axis(block, subjects)
+        if movement is not None:
+            ordered = sorted(block, key=lambda index: (movement[index], index))
+            return (
+                _orient_group_path(ordered, features, use_capture_context=use_capture_context),
+                REASON_SUBJECT_MOVEMENT,
+            )
+        tone_share = _tone_share_axis(block, subjects)
+        if tone_share is not None:
+            return sorted(block, key=lambda index: (tone_share[index], index)), REASON_TONE_PROGRESSION
+    return visual_path, (REASON_VISUAL_CONTINUITY if visual_path != block else None)
+
+
+def _movement_axis(
+    block: Sequence[int],
+    subjects: dict[int, SubjectObservation],
+) -> dict[int, float] | None:
+    """Return each image's coordinate along the scale change or line the subject follows."""
+    if len(block) < MIN_AXIS_MEMBERS:
+        return None
+    observations = [subjects[index] for index in block]
+    if any(observation.position is None for observation in observations):
+        return None
+    count = len(block)
+
+    # An approaching or retreating subject also drifts in the frame, so scale is read first.
+    sizes = [observation.size for observation in observations]
+    if all(size is not None and size > 0.0 for size in sizes):
+        log_sizes = [math.log(size) for size in sizes]
+        mean_log_size = sum(log_sizes) / count
+        spread = math.sqrt(sum((value - mean_log_size) ** 2 for value in log_sizes) / count)
+        if spread >= MIN_SCALE_SPREAD:
+            return dict(zip(block, log_sizes))
+
+    positions = [observation.position for observation in observations]
+    mean_x = sum(position[0] for position in positions) / count
+    mean_y = sum(position[1] for position in positions) / count
+    var_x = sum((position[0] - mean_x) ** 2 for position in positions) / count
+    var_y = sum((position[1] - mean_y) ** 2 for position in positions) / count
+    covariance = sum(
+        (position[0] - mean_x) * (position[1] - mean_y) for position in positions
+    ) / count
+    total_variance = var_x + var_y
+    if total_variance <= 0.0:
+        return None
+    major_variance = (total_variance / 2.0) + math.hypot((var_x - var_y) / 2.0, covariance)
+    typical_extent = sum(observation.extent for observation in observations) / count
+    required_spread = max(MIN_MOVEMENT_SPREAD, MIN_MOVEMENT_TRAVEL * typical_extent)
+    if (
+        major_variance / total_variance < MIN_MOVEMENT_LINEARITY
+        or math.sqrt(major_variance) < required_spread
+    ):
+        return None
+    angle = 0.5 * math.atan2(2.0 * covariance, var_x - var_y)
+    axis_x, axis_y = math.cos(angle), math.sin(angle)
+    return {
+        index: ((position[0] - mean_x) * axis_x) + ((position[1] - mean_y) * axis_y)
+        for index, position in zip(block, positions)
+    }
+
+
+def _tone_share_axis(
+    block: Sequence[int],
+    subjects: dict[int, SubjectObservation],
+) -> dict[int, float] | None:
+    observations = [subjects[index] for index in block]
+    tone_shares = [observation.tone_share for observation in observations]
+    if any(tone_share is None for tone_share in tone_shares):
+        return None
+    if max(tone_shares) - min(tone_shares) < MIN_TONE_SPREAD_IN_BLOCK:
+        return None
+    # Subjects without a size share one region of a fixed scene, which frames them alike.
+    sizes = [observation.size for observation in observations if observation.size is not None]
+    if sizes and (
+        len(sizes) < len(observations)
+        or min(sizes) <= 0.0
+        or max(sizes) > MAX_TONE_SIZE_RATIO * min(sizes)
+    ):
+        return None
+    return dict(zip(block, tone_shares))
+
+
+def _adjacent_average(path: Sequence[int], pair_scores: _PairScores) -> float:
+    return sum(map(pair_scores.score, path, path[1:])) / max(1, len(path) - 1)
+
+
 def _order_group_indices(
     indices: list[int],
     features: Sequence[ImageGroupingFeatures],
@@ -525,7 +1054,7 @@ def _order_group_indices(
     cancel_callback: Callable[[], bool] | None = None,
     pair_scores: _PairScores | None = None,
 ) -> list[int]:
-    """Order a fixed group to maximize adjacent similarity without changing membership."""
+    """Order a fixed group along its visual progression without changing membership."""
     if len(indices) <= 2:
         return list(indices)
 
@@ -541,6 +1070,26 @@ def _order_group_indices(
             similarities[left_position][right_position] = score
             similarities[right_position][left_position] = score
 
+    path = _visual_path_positions(similarities, indices, cancel_callback)
+    if path is None:
+        return list(indices)
+    return _orient_group_path(
+        [indices[position] for position in path],
+        features,
+        use_capture_context=use_capture_context,
+    )
+
+
+def _visual_path_positions(
+    similarities: Sequence[Sequence[float]],
+    discovery_keys: Sequence[int],
+    cancel_callback: Callable[[], bool] | None = None,
+) -> list[int] | None:
+    """Return the best ordering of the matrix positions, or None to keep discovery order.
+
+    *discovery_keys* rank the positions in discovery order and break ties deterministically.
+    """
+    item_count = len(similarities)
     baseline = list(range(item_count))
     baseline_score = _path_similarity_score(baseline, similarities)
     mean_similarities = [
@@ -550,7 +1099,7 @@ def _order_group_indices(
     ]
     peripheral_positions = sorted(
         range(item_count),
-        key=lambda position: (mean_similarities[position], indices[position]),
+        key=lambda position: (mean_similarities[position], discovery_keys[position]),
     )[:ORDERING_MAX_STARTS]
     start_positions = list(dict.fromkeys([baseline[0], baseline[-1], *peripheral_positions]))
 
@@ -560,7 +1109,7 @@ def _order_group_indices(
         path = _greedy_similarity_path(
             start_position,
             similarities,
-            indices,
+            discovery_keys,
             cancel_callback=cancel_callback,
         )
         greedy_candidates.append((_path_similarity_score(path, similarities), path))
@@ -580,16 +1129,26 @@ def _order_group_indices(
             best_path = optimized_path
             best_score = optimized_score
 
-    average_gain = (best_score - baseline_score) / max(1, item_count - 1)
-    if average_gain < MIN_ORDERING_AVERAGE_GAIN:
-        return list(indices)
+    minimum_score = baseline_score + (MIN_ORDERING_AVERAGE_GAIN * max(1, item_count - 1))
+    _raise_if_cancelled(cancel_callback)
+    sweep = spectral_order(similarities)
+    if sweep is None:
+        return best_path if best_score >= minimum_score else None
 
-    ordered_indices = [indices[position] for position in best_path]
-    return _orient_group_path(
-        ordered_indices,
-        features,
-        use_capture_context=use_capture_context,
-    )
+    # The path above is tuned on adjacent pairs only and can double back on itself; the
+    # sweep cannot. Whichever accepted candidate scatters similar images least wins, and
+    # discovery order is kept when it already is the cleanest progression.
+    accepted = [
+        path
+        for path in (best_path, sweep)
+        if _path_similarity_score(path, similarities) >= minimum_score
+    ]
+    if not accepted:
+        return None
+    chosen = min(accepted, key=lambda path: progression_cost(path, similarities))
+    if progression_cost(baseline, similarities) <= progression_cost(chosen, similarities):
+        return None
+    return chosen
 
 
 def _greedy_similarity_path(
@@ -664,28 +1223,42 @@ def _orient_group_path(
     *,
     use_capture_context: bool,
 ) -> list[int]:
+    """Pick the direction of a path, which the similarities alone cannot decide."""
     if use_capture_context:
         known_times = [
-            (position, features[index].captured_at)
-            for position, index in enumerate(ordered_indices)
+            features[index].captured_at
+            for index in ordered_indices
             if features[index].captured_at is not None
         ]
         time_coverage = len(known_times) / max(1, len(ordered_indices))
         if len(known_times) >= 2 and time_coverage >= MIN_DIRECTION_TIME_COVERAGE:
-            direction_score = 0
-            for pair_index, (_, left_time) in enumerate(known_times):
-                for _, right_time in known_times[pair_index + 1 :]:
-                    if left_time == right_time:
-                        continue
-                    direction_score += 1 if right_time > left_time else -1
-            if direction_score < 0:
+            time_direction = _direction_vote(known_times)
+            if time_direction < 0:
                 return list(reversed(ordered_indices))
-            if direction_score > 0:
+            if time_direction > 0:
                 return ordered_indices
 
-    if ordered_indices[-1] < ordered_indices[0]:
+    if _reads_backwards(ordered_indices):
         return list(reversed(ordered_indices))
     return ordered_indices
+
+
+def _reads_backwards(discovery_keys: Sequence[int]) -> bool:
+    """Tell whether a sequence mostly runs against discovery order."""
+    direction = _direction_vote(discovery_keys)
+    return direction < 0 or (direction == 0 and discovery_keys[-1] < discovery_keys[0])
+
+
+def _direction_vote(values: Sequence[float]) -> int:
+    """Count the pairs that rise along the sequence minus the pairs that fall."""
+    vote = 0
+    for position, left in enumerate(values):
+        for right in values[position + 1 :]:
+            if right > left:
+                vote += 1
+            elif right < left:
+                vote -= 1
+    return vote
 
 
 def _push_neighbor(heap: list[tuple[float, int]], score: float, index: int) -> None:
