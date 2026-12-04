@@ -42,6 +42,7 @@ TOOLTIPS: Final[dict[str, str]] = {
     "BULK_DEDUPE_SOURCE_FOLDERS": "Folders included in the Advanced Dedupe scan. You can also drag folders into this list.",
     "AUTOMATIC_SORTING_STRENGTH": "Tight makes fewer, safer groups; Broad accepts looser visual relationships.",
     "AUTOMATIC_SORTING_CAPTURE_CONTEXT": "Use local image metadata and filename patterns as supporting evidence. Images are not uploaded.",
+    "AUTOMATIC_SORTING_CONTENT": "General groups visually similar images. People groups portraits and group shots by distinctive colors within each scene. Animation follows movement and visual continuity across frames.",
     "SET_ANALYSIS_SET_1_FOLDERS": "Folders included in Set 1. You can also drag folders into this list.",
     "SET_ANALYSIS_SET_2_FOLDERS": "Folders included in Set 2. You can also drag folders into this list.",
     "BULK_DEDUPE_ADD_FOLDER": "Add another source folder to the Advanced Dedupe scan.",

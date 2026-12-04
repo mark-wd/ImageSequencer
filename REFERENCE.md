@@ -32,6 +32,7 @@ main/
 │       ├── automatic_sorting.py
 │       ├── base_name_guesser.py
 │       ├── bulk_duplicate_finder.py
+│       ├── color_identity.py
 │       ├── duplicate_finder.py
 │       ├── file_move_service.py
 │       ├── image_discovery.py
@@ -109,6 +110,7 @@ The app has four user-facing tracks:
 - Within each block, follow the subject’s movement across the frame or toward the camera. When movement is unclear, a consistent change in the share of pixels matching the subject’s skin tone can guide the order, from low to high. The same measure can order distinct blocks. Visual continuity provides the fallback.
 - When capture context is enabled, capture time, GPS location, and filename family add small weights to the pair similarity score; visual features carry most of the weight
 - Choose the direction of an arranged group by majority over all image pairs: reliable capture times when available, otherwise discovery order. Direction can reverse a group but never reorders it
+- **General** uses all of these cues. **Animation** follows visual continuity and movement and can join consecutive scenes. **People** keeps scenes separate and uses distinctive colors to group portraits and place group shots near the people they include. Common backdrop colors carry no weight (`core/services/color_identity.py`).
 - Choose Tight, Balanced, or Broad grouping strength
 - Cache extracted image features in the app-data folder so unchanged images analyze faster on later runs
 - Review suggested visual groups as thumbnail strips
@@ -386,6 +388,7 @@ Persisted settings include:
   - The same scan and keeper-rule options as Advanced Dedupe,
   - Whether to open the destination folder after consolidation.
 - Automatic Sorting preferences under `file_handling.automatic_sorting`:
+  - Content type,
   - Grouping strength,
   - Capture-context usage.
 

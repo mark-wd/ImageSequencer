@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from main.core.models import AutomaticSortingResult, SuggestedImageGroup
-from main.ui.dialogs import AutomaticSortingResultsDialog
+from main.ui.dialogs import AutomaticSortingDialog, AutomaticSortingResultsDialog
 from main.ui.main_window import MainWindow
 
 
@@ -52,6 +52,18 @@ class AutomaticSortingSequenceIntegrationTests(unittest.TestCase):
             self.assertEqual(available_paths, [paths[2]])
             window.deleteLater()
             self.app.processEvents()
+
+    def test_options_dialog_carries_the_content_type(self) -> None:
+        dialog = AutomaticSortingDialog(5, "tight", False, "people")
+        unknown = AutomaticSortingDialog(5, "tight", False, "no-such-content")
+
+        self.assertEqual(dialog.options().content_type, "people")
+        self.assertEqual(dialog.options().grouping_strength, "tight")
+        self.assertFalse(dialog.options().use_capture_context)
+        self.assertEqual(unknown.options().content_type, "general")
+        dialog.deleteLater()
+        unknown.deleteLater()
+        self.app.processEvents()
 
     def test_review_can_reorder_whole_suggested_groups(self) -> None:
         first_group = SuggestedImageGroup((Path("a.jpg"), Path("b.jpg")), 0.9)

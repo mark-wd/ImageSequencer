@@ -1299,6 +1299,7 @@ class MainWindow(QMainWindow):
                     True,
                 )
             ),
+            str(config.get("file_handling.automatic_sorting.content_type", "general") or "general"),
             self,
         )
         if dialog.exec() != int(QDialog.DialogCode.Accepted):
@@ -1314,6 +1315,11 @@ class MainWindow(QMainWindow):
         config.set(
             "file_handling.automatic_sorting.use_capture_context",
             options.use_capture_context,
+            auto_save=False,
+        )
+        config.set(
+            "file_handling.automatic_sorting.content_type",
+            options.content_type,
             auto_save=False,
         )
         config.save()

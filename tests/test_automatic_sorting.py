@@ -13,6 +13,7 @@ from main.core.exceptions import OperationCancelledError
 from main.core.models import AutomaticSortingOptions
 from main.core.services.automatic_sorting import (
     GROUPING_THRESHOLDS,
+    REASON_TONE_PROGRESSION,
     ImageGroupingFeatures,
     _cluster_features,
     _order_group_indices,
@@ -314,6 +315,110 @@ class AutomaticSortingSubjectOrderTests(unittest.TestCase):
         self.assertEqual(len(result.groups), 1)
         ordered_covers = [cover_of[path] for path in result.groups[0].paths]
         self.assertEqual(ordered_covers, sorted(covers, reverse=True))
+
+
+class AutomaticSortingContentTypeTests(unittest.TestCase):
+    CHARACTERS = {
+        "sun": ((230, 200, 90), (200, 40, 50)),
+        "sea": ((40, 170, 160), (40, 70, 190)),
+        "rose": ((240, 130, 180), (60, 160, 80)),
+    }
+
+    @staticmethod
+    def _draw_character(
+        image: Image.Image,
+        center: int,
+        scale: float,
+        hair: tuple[int, int, int],
+        skirt: tuple[int, int, int],
+    ) -> None:
+        def box(left: float, top: float, right: float, bottom: float) -> tuple[int, ...]:
+            return (
+                int(center + (left * scale)),
+                int(60 + (top * scale)),
+                int(center + (right * scale)),
+                int(60 + (bottom * scale)),
+            )
+
+        drawing = ImageDraw.Draw(image)
+        drawing.rectangle(box(-12, -20, 12, 10), fill=(240, 240, 236))
+        drawing.rectangle(box(-16, 10, 16, 28), fill=skirt)
+        drawing.rectangle(box(-8, 28, 8, 52), fill=(224, 172, 140))
+        drawing.ellipse(box(-9, -42, 9, -22), fill=(224, 172, 140))
+        drawing.rectangle(box(-12, -48, 12, -36), fill=hair)
+
+    def _save_shoot(self, root: Path) -> dict[Path, frozenset[str]]:
+        """Save solo pictures of each character in mixed order, plus pictures of two."""
+        shown: dict[Path, frozenset[str]] = {}
+
+        def save(*placed: tuple[str, int, float]) -> None:
+            image = Image.new("RGB", (160, 120), (16, 16, 18))
+            for name, center, scale in placed:
+                self._draw_character(image, center, scale, *self.CHARACTERS[name])
+            path = root / f"shot-{len(shown):02d}.png"
+            image.save(path)
+            shown[path] = frozenset(name for name, _center, _scale in placed)
+
+        for center, scale in ((70, 1.0), (96, 0.8), (60, 0.8), (88, 1.0)):
+            for name in self.CHARACTERS:
+                save((name, center, scale))
+        save(("sun", 50, 0.9), ("sea", 110, 0.9))
+        save(("sun", 56, 0.8), ("sea", 104, 0.8))
+        return shown
+
+    def test_people_content_separates_pictures_by_who_is_in_them(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            shown = self._save_shoot(Path(temp_dir))
+
+            result = suggest_image_groups(
+                list(shown),
+                AutomaticSortingOptions(use_capture_context=False, content_type="people"),
+            )
+
+        group_of = {
+            path: number for number, group in enumerate(result.groups) for path in group.paths
+        }
+        solo_groups: dict[str, set[int]] = {name: set() for name in self.CHARACTERS}
+        for path, names in shown.items():
+            self.assertIn(path, group_of)
+            if len(names) == 1:
+                solo_groups[next(iter(names))].add(group_of[path])
+        for groups in solo_groups.values():
+            self.assertEqual(len(groups), 1)
+        self.assertEqual(len(set.union(*solo_groups.values())), len(self.CHARACTERS))
+
+    def test_general_content_keeps_the_scene_as_one_group(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            shown = self._save_shoot(Path(temp_dir))
+
+            result = suggest_image_groups(
+                list(shown),
+                AutomaticSortingOptions(use_capture_context=False, content_type="general"),
+            )
+
+        self.assertEqual(len(result.groups), 1)
+        self.assertEqual(set(result.groups[0].paths), set(shown))
+
+    def test_animation_content_does_not_order_by_skin_tone_coverage(self) -> None:
+        covers = [0.4, 1.0, 0.0, 0.8, 0.2, 0.6, 0.9, 0.3]
+        scene = AutomaticSortingSubjectOrderTests
+        with tempfile.TemporaryDirectory(prefix="image-sequencer-tests-") as temp_dir:
+            paths = []
+            for number, covered in enumerate(covers):
+                image = Image.new("RGB", (160, 120), scene.BACKDROP)
+                scene._draw_figure(image, 80, (150, 150, 156), covered, scene.POSES[number % 4])
+                paths.append(Path(temp_dir) / f"exposure-{number}.png")
+                image.save(paths[-1])
+
+            general = suggest_image_groups(paths, scene.OPTIONS)
+            animation = suggest_image_groups(
+                paths,
+                AutomaticSortingOptions(use_capture_context=False, content_type="animation"),
+            )
+
+        self.assertIn(REASON_TONE_PROGRESSION, general.groups[0].reasons)
+        for group in animation.groups:
+            self.assertNotIn(REASON_TONE_PROGRESSION, group.reasons)
 
 
 class AutomaticSortingToneRescueTests(unittest.TestCase):

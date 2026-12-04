@@ -229,11 +229,12 @@ class AutomaticSortingDialog(QDialog):
         discovered_image_count: int,
         grouping_strength: str,
         use_capture_context: bool,
+        content_type: str = "general",
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(text("DIALOG_AUTOMATIC_SORTING_TITLE"))
-        self.resize(620, 260)
+        self.resize(620, 290)
 
         layout = QVBoxLayout(self)
         intro = QLabel(text("AUTOMATIC_SORTING_INTRO"))
@@ -244,6 +245,15 @@ class AutomaticSortingDialog(QDialog):
         )
 
         form = QFormLayout()
+        self.content_combo = QComboBox()
+        self.content_combo.addItem(text("AUTOMATIC_SORTING_CONTENT_GENERAL"), "general")
+        self.content_combo.addItem(text("AUTOMATIC_SORTING_CONTENT_PEOPLE"), "people")
+        self.content_combo.addItem(text("AUTOMATIC_SORTING_CONTENT_ANIMATION"), "animation")
+        content_index = self.content_combo.findData(str(content_type or "general").strip().lower())
+        self.content_combo.setCurrentIndex(max(0, content_index))
+        self.content_combo.setToolTip(TOOLTIPS["AUTOMATIC_SORTING_CONTENT"])
+        form.addRow(text("AUTOMATIC_SORTING_CONTENT_LABEL"), self.content_combo)
+
         self.strength_combo = QComboBox()
         self.strength_combo.addItem(text("AUTOMATIC_SORTING_STRENGTH_TIGHT"), "tight")
         self.strength_combo.addItem(text("AUTOMATIC_SORTING_STRENGTH_BALANCED"), "balanced")
@@ -273,6 +283,7 @@ class AutomaticSortingDialog(QDialog):
         return AutomaticSortingOptions(
             grouping_strength=str(self.strength_combo.currentData() or "balanced"),
             use_capture_context=self.capture_context_checkbox.isChecked(),
+            content_type=str(self.content_combo.currentData() or "general"),
         )
 
 

@@ -65,6 +65,9 @@ class BulkDedupeOptions:
 class AutomaticSortingOptions:
     grouping_strength: str = "balanced"
     use_capture_context: bool = True
+    # "general", "people", or "animation": what the images mostly show, which decides the
+    # evidence used to split and order groups.
+    content_type: str = "general"
 
 
 @dataclass(frozen=True)

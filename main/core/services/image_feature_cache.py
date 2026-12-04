@@ -127,6 +127,7 @@ def _features_to_payload(features: ImageGroupingFeatures) -> dict[str, object]:
         "gps": features.gps,
         "filename_family": features.filename_family,
         "subject_sample": base64.b64encode(features.subject_sample).decode("ascii"),
+        "color_signature": features.color_signature,
     }
 
 
@@ -154,4 +155,5 @@ def _features_from_payload(path: Path, payload: dict[str, object]) -> ImageGroup
         gps=gps,
         filename_family=str(payload.get("filename_family", "")),
         subject_sample=base64.b64decode(str(payload["subject_sample"]), validate=True),
+        color_signature=tuple(float(value) for value in payload["color_signature"]),
     )

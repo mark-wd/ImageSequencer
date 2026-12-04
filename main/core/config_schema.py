@@ -49,6 +49,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "automatic_sorting": {
             "grouping_strength": "balanced",
             "use_capture_context": True,
+            "content_type": "general",
         },
         "dedupe": {
             "enabled": True,

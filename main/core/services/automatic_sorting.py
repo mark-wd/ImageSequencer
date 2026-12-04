@@ -17,6 +17,7 @@ from PIL import ExifTags, Image
 
 from ..exceptions import OperationCancelledError
 from ..models import AutomaticSortingOptions, AutomaticSortingResult, SuggestedImageGroup
+from .color_identity import IDENTITY_SAMPLE_SIZE, ColorIdentityScores, color_signature
 from .image_preview import open_oriented_preview
 from .seriation import progression_cost, spectral_order
 from .subject_analysis import (
@@ -28,7 +29,7 @@ from .subject_analysis import (
 
 
 RESAMPLE_BILINEAR = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
-EXTRACTOR_VERSION = "visual-v5-subject-sample"
+EXTRACTOR_VERSION = "visual-v6-color-signature"
 GROUPING_THRESHOLDS = {
     "tight": 0.86,
     "balanced": 0.79,
@@ -79,12 +80,16 @@ SUBJECT_COLOR_BLOCK_THRESHOLD = 0.80
 SUBJECT_COLOR_BLOCK_GAP = 0.05
 MAX_AMBIGUOUS_BLOCK_SHARE = 0.15
 MIN_SUBJECT_COLOR_BLOCK_COVERAGE = 0.60
+CONTENT_TYPES = ("general", "people", "animation")
+# Color-identity similarity at which pictures are taken to show the same subjects.
+COLOR_IDENTITY_THRESHOLD = 0.40
 
 REASON_VISUAL_CONTINUITY = "arranged for visual continuity"
 REASON_SUBJECT_MOVEMENT = "ordered along the subject's movement"
 REASON_TONE_PROGRESSION = "ordered by changes in the subject's palette"
 REASON_SUBJECT_COLORS = "kept matching subject colors together"
 REASON_JOINED_SEQUENCE = "joined into one continuous sequence"
+REASON_COLOR_IDENTITY = "shares distinctive subject colors"
 # Weights for histogram, spatial RGB, content profile, spatial luma, aspect, and edge
 # similarity, in that order.
 _VISUAL_WEIGHTS = (0.30, 0.20, 0.20, 0.15, 0.10, 0.05)
@@ -153,6 +158,8 @@ class ImageGroupingFeatures:
     filename_family: str = ""
     # SUBJECT_SAMPLE_SIZE square RGB thumbnail for the group-level subject analysis.
     subject_sample: bytes = b""
+    # Share of the frame per color bin, for recognizing recurring subjects by their colors.
+    color_signature: tuple[float, ...] = ()
 
 
 def suggest_image_groups(
@@ -166,6 +173,9 @@ def suggest_image_groups(
     """Analyze *paths* and return conservative, deterministic suggested groups."""
     normalized_options = options or AutomaticSortingOptions()
     strength = str(normalized_options.grouping_strength or "balanced").lower()
+    content_type = str(normalized_options.content_type or "general").lower()
+    if content_type not in CONTENT_TYPES:
+        content_type = "general"
     threshold = GROUPING_THRESHOLDS.get(strength, GROUPING_THRESHOLDS["balanced"])
     tone_rescue_margin, tone_rescue_threshold = TONE_RESCUE_PROFILES.get(
         strength,
@@ -219,38 +229,46 @@ def suggest_image_groups(
         )
         for group in groups_by_index
     ]
+    # People stay put while the photographer moves on to the next of them, so their scenes
+    # are split by who is in the picture instead of being chained into progressions.
+    if content_type == "people":
+        scenes = [(visual_path, False) for visual_path in visual_paths]
+    else:
+        scenes = _stitch_progressions(visual_paths, threshold, pair_scores, cancel_callback)
     suggested_groups_list: list[SuggestedImageGroup] = []
-    for visual_path, joined in _stitch_progressions(
-        visual_paths,
-        threshold,
-        pair_scores,
-        cancel_callback,
-    ):
+    for visual_path, joined in scenes:
         if joined:
             visual_path = _orient_group_path(
                 visual_path,
                 features,
                 use_capture_context=normalized_options.use_capture_context,
             )
-        ordered_group, ordering_reasons = _arrange_group(
-            sorted(visual_path),
-            features,
-            use_capture_context=normalized_options.use_capture_context,
-            cancel_callback=cancel_callback,
-            pair_scores=pair_scores,
-            visual_path=visual_path,
-        )
-        if joined:
-            ordering_reasons = (*ordering_reasons, REASON_JOINED_SEQUENCE)
-        suggested_groups_list.append(
-            _build_suggested_group(
-                ordered_group,
+        parts = [sorted(visual_path)]
+        if content_type == "people":
+            parts = _color_identity_blocks(parts[0], features, cancel_callback)
+        for part in parts:
+            ordered_group, ordering_reasons = _arrange_group(
+                part,
                 features,
-                normalized_options.use_capture_context,
-                ordering_reasons=ordering_reasons,
+                use_capture_context=normalized_options.use_capture_context,
+                cancel_callback=cancel_callback,
                 pair_scores=pair_scores,
+                visual_path=visual_path if len(parts) == 1 else None,
+                use_subject_appearance=content_type != "animation",
             )
-        )
+            if joined:
+                ordering_reasons = (*ordering_reasons, REASON_JOINED_SEQUENCE)
+            if len(parts) > 1:
+                ordering_reasons = (REASON_COLOR_IDENTITY, *ordering_reasons)
+            suggested_groups_list.append(
+                _build_suggested_group(
+                    ordered_group,
+                    features,
+                    normalized_options.use_capture_context,
+                    ordering_reasons=ordering_reasons,
+                    pair_scores=pair_scores,
+                )
+            )
     suggested_groups = tuple(suggested_groups_list)
     if progress_callback is not None:
         progress_callback("automatic_sorting_finalizing", len(features), len(features))
@@ -283,6 +301,9 @@ def extract_image_grouping_features(path: Path) -> ImageGroupingFeatures:
             (SUBJECT_SAMPLE_SIZE, SUBJECT_SAMPLE_SIZE),
             RESAMPLE_BILINEAR,
         ).tobytes()
+        signature = color_signature(
+            image.resize((IDENTITY_SAMPLE_SIZE, IDENTITY_SAMPLE_SIZE), RESAMPLE_BILINEAR)
+        )
         captured_at = _capture_timestamp(exif)
         gps = _gps_coordinates(exif)
 
@@ -300,6 +321,7 @@ def extract_image_grouping_features(path: Path) -> ImageGroupingFeatures:
         gps=gps,
         filename_family=_filename_family(path),
         subject_sample=subject_sample,
+        color_signature=signature,
     )
 
 
@@ -757,12 +779,14 @@ def _arrange_group(
     cancel_callback: Callable[[], bool] | None = None,
     pair_scores: _PairScores | None = None,
     visual_path: list[int] | None = None,
+    use_subject_appearance: bool = True,
 ) -> tuple[list[int], tuple[str, ...]]:
     """Order a fixed group and report why, without changing its membership.
 
     Frames with similar subject palettes form blocks. Within each block, prefer a clear movement axis, then a change in tone share, then visual continuity.
 
     Supply *indices* in discovery order. Pass *visual_path* to reuse a previously computed path.
+    With *use_subject_appearance* disabled, only movement and visual continuity guide the order.
     """
     if pair_scores is None:
         pair_scores = _PairScores(features, use_capture_context=use_capture_context, memoize=False)
@@ -783,12 +807,15 @@ def _arrange_group(
             subjects,
             features,
             use_capture_context=use_capture_context,
+            use_tone_share=use_subject_appearance,
         )
 
     if visual_path is None:
         visual_path = visual_path_of(indices)
     subjects = _observe_subjects(indices, features, cancel_callback)
-    blocks = _subject_color_blocks(indices, subjects, cancel_callback)
+    blocks = [indices]
+    if use_subject_appearance:
+        blocks = _subject_color_blocks(indices, subjects, cancel_callback)
     if len(blocks) == 1:
         ordered, reason = order_block(indices, visual_path)
         return ordered, ((reason,) if reason else ())
@@ -809,6 +836,69 @@ def _arrange_group(
     if by_tone_share and REASON_TONE_PROGRESSION not in reasons:
         reasons.append(REASON_TONE_PROGRESSION)
     return [index for block in arranged_blocks for index in block], tuple(reasons)
+
+
+def _color_identity_blocks(
+    indices: list[int],
+    features: Sequence[ImageGroupingFeatures],
+    cancel_callback: Callable[[], bool] | None,
+) -> list[list[int]]:
+    """Split a scene into runs of pictures that show the same subjects.
+
+    Blocks come back with pictures that share subjects next to each other, so a picture of
+    two people sits between the pictures of each. Returns the whole scene as one block when
+    it does not separate.
+    """
+    whole_scene = [list(indices)]
+    count = len(indices)
+    signatures = [features[index].color_signature for index in indices]
+    if not MIN_AXIS_MEMBERS <= count <= MAX_SUBJECT_COLOR_BLOCK_MEMBERS or not all(signatures):
+        return whole_scene
+
+    scores = ColorIdentityScores(signatures)
+    blocks = _cluster_by_pair_scores(
+        count,
+        scores,
+        threshold=COLOR_IDENTITY_THRESHOLD,
+        tone_rescue_margin=0.0,
+        tone_rescue_threshold=1.0,
+        progress_callback=None,
+        cancel_callback=cancel_callback,
+    )
+    clustered = {position for block in blocks for position in block}
+    if len(blocks) < 2 or len(clustered) < MIN_SUBJECT_COLOR_BLOCK_COVERAGE * count:
+        return whole_scene
+
+    def block_match(position: int, block: Sequence[int]) -> float:
+        return sum(scores.score(position, member) for member in block) / len(block)
+
+    # A picture that matched no block firmly still belongs to the scene, so it joins the
+    # block it resembles most.
+    joined_blocks = [list(block) for block in blocks]
+    for position in range(count):
+        if position not in clustered:
+            _raise_if_cancelled(cancel_callback)
+            best = max(range(len(blocks)), key=lambda number: block_match(position, blocks[number]))
+            joined_blocks[best].append(position)
+    for block in joined_blocks:
+        block.sort()
+    joined_blocks.sort(key=lambda block: block[0])
+
+    block_count = len(joined_blocks)
+    similarities = [array("d", [1.0]) * block_count for _ in range(block_count)]
+    for left in range(block_count):
+        _raise_if_cancelled(cancel_callback)
+        for right in range(left + 1, block_count):
+            similarities[left][right] = similarities[right][left] = sum(
+                block_match(position, joined_blocks[right]) for position in joined_blocks[left]
+            ) / len(joined_blocks[left])
+    first_seen = [block[0] for block in joined_blocks]
+    path = _visual_path_positions(similarities, first_seen, cancel_callback)
+    if path is not None:
+        if _reads_backwards([first_seen[position] for position in path]):
+            path.reverse()
+        joined_blocks = [joined_blocks[position] for position in path]
+    return [[indices[position] for position in block] for block in joined_blocks]
 
 
 def _observe_subjects(
@@ -957,6 +1047,7 @@ def _order_block(
     features: Sequence[ImageGroupingFeatures],
     *,
     use_capture_context: bool,
+    use_tone_share: bool = True,
 ) -> tuple[list[int], str | None]:
     """Order one block along a subject axis when one is clear, else along *visual_path*."""
     if len(block) >= 3 and subjects:
@@ -967,7 +1058,7 @@ def _order_block(
                 _orient_group_path(ordered, features, use_capture_context=use_capture_context),
                 REASON_SUBJECT_MOVEMENT,
             )
-        tone_share = _tone_share_axis(block, subjects)
+        tone_share = _tone_share_axis(block, subjects) if use_tone_share else None
         if tone_share is not None:
             return sorted(block, key=lambda index: (tone_share[index], index)), REASON_TONE_PROGRESSION
     return visual_path, (REASON_VISUAL_CONTINUITY if visual_path != block else None)

@@ -9,7 +9,7 @@ Made for photo books, animation frames, reference boards, comic books, scans, an
 ## The tools
 
 - **Sequence & Rename** — Drag thumbnails into the order you want, choose a base name and numbering, and preview the filenames before renaming. **Guess base name** can suggest a name to start from.
-- **Automatic Sorting** — Find visually related images and arrange them into suggested groups. Choose Tight, Balanced, or Broad grouping, then review and reorder the groups before adding them to your sequence.
+- **Automatic Sorting** groups related images for review. Choose **People** for a portrait session, **Animation** for a storyboard, or **General** for a mixed folder. Adjust the grouping strength, then arrange the suggested groups in your sequence.
 - **Deduplicate** — Quickly clean up exact and near duplicates. The app selects the best version to keep and asks before removing the others.
 - **Advanced Dedupe** — Search several folders at once. Choose Strict, Lenient, or Similar matching, compare the results, and select which copies to keep before confirming cleanup.
 - **Set Analysis** — Compare two image collections to see what they share and what is unique to each. Review the best versions, keep the unique images, and move the final selection into one folder.
