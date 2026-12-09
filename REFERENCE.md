@@ -1,6 +1,6 @@
-# Image Sequencer - Technical Reference (v1.1.1)
+# Image Sequencer - Technical Reference (v1.2.0)
 
-This document describes the current implementation and runtime behavior through v1.1.1, with special emphasis on the app's four major functional pillars:
+This document describes the current implementation and runtime behavior through v1.2.0, with special emphasis on the app's four major functional pillars:
 
 1. **Sequence preparation and safe batch rename**,
 2. **Duplicate analysis and cleanup through Deduplicate + Advanced Dedupe**,
@@ -162,6 +162,7 @@ Only files currently in **Sequence** are renamed.
 - Dragging a folder from the platform file manager and dropping anywhere in the app window is supported.
 - The first dropped valid folder becomes the active folder.
 - Dropping a folder always replaces the currently loaded folder state.
+- With **Guess base name** enabled, successfully loading a different folder refreshes the base name from the new folder and its images, including when the previous name was manually edited. Reloading the same folder preserves manual edits. With guessing disabled, loading a folder preserves the existing base name.
 - Drops that do not contain a valid folder are ignored.
 - Multi-folder composition through direct drag/drop is intentionally out of scope.
 - Multi-folder duplicate work is handled by the dedicated **Advanced Dedupe** flow instead.
