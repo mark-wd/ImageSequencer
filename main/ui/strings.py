@@ -187,8 +187,6 @@ STRINGS: Final[dict[str, object]] = {
 
     # Settings dialog
     "DIALOG_SETTINGS_TITLE": "Settings",
-    "SETTINGS_STARTING_DIRECTORY_LABEL": "Starting directory",
-    "SETTINGS_STARTING_DIRECTORY_PLACEHOLDER": "e.g. D:/Photos",
     "SETTINGS_ROLLBACK_MANIFEST_LABEL": "Rollback manifest",
     "SETTINGS_ROLLBACK_MANIFEST_CHECKBOX": "Generate rollback manifest after rename",
     "SETTINGS_DEDUPE_MATCH_MODE_LABEL": "Duplicate matching",
@@ -196,7 +194,6 @@ STRINGS: Final[dict[str, object]] = {
     "SETTINGS_DEDUPE_MATCH_MODE_LENIENT": "Lenient",
     "BUTTON_RESET_ALL_SETTINGS": "Reset all settings",
     "BUTTON_BROWSE": "Browse...",
-    "DIALOG_SELECT_STARTING_DIRECTORY": "Select Starting Directory",
     "DIALOG_RESET_SETTINGS_TITLE": "Reset all settings",
     "DIALOG_RESET_SETTINGS_BODY": "Reset all application settings to their defaults?\n\nThis will restore the fresh-profile defaults when you save this dialog.",
     "STATUS_SETTINGS_RESET": "Settings reset to defaults",

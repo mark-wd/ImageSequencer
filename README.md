@@ -16,7 +16,7 @@ See the [changelog](CHANGELOG.md) for what's new in 1.2.0.
 - **Advanced Dedupe** — Search several folders at once. Choose Strict, Lenient, or Similar matching, compare the results, and select which copies to keep before confirming cleanup.
 - **Set Analysis** — Compare two image collections to see what they share and what is unique to each. Review the best versions, keep the unique images, and move the final selection into one folder.
 
-You can also scan subfolders, switch thumbnail sizes, show video files for reference, and open files in their usual app. Your settings are remembered between sessions.
+You can also scan subfolders, switch thumbnail sizes, show video files for reference, and open files in their usual app. Your settings are remembered between sessions, except for folder selections. Load Folder starts in your Downloads folder.
 
 ## Get started
 

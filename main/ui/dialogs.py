@@ -431,7 +431,6 @@ class SettingsDialog(QDialog):
 
     def __init__(
         self,
-        starting_directory: str,
         rollback_manifest_enabled: bool,
         dedupe_match_mode: str,
         parent=None,
@@ -444,19 +443,6 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
 
         form_layout = QFormLayout()
-        dir_row = QHBoxLayout()
-
-        self.starting_directory_input = QLineEdit(starting_directory)
-        self.starting_directory_input.setPlaceholderText(text("SETTINGS_STARTING_DIRECTORY_PLACEHOLDER"))
-        self.starting_directory_input.setToolTip(TOOLTIPS["SETTINGS_STARTING_DIRECTORY"])
-
-        browse_button = QPushButton(text("BUTTON_BROWSE"))
-        browse_button.setToolTip(TOOLTIPS["SETTINGS_BROWSE"])
-        browse_button.clicked.connect(self._browse_for_directory)
-
-        dir_row.addWidget(self.starting_directory_input, 1)
-        dir_row.addWidget(browse_button)
-        form_layout.addRow(text("SETTINGS_STARTING_DIRECTORY_LABEL"), dir_row)
 
         self.rollback_manifest_checkbox = QCheckBox(text("SETTINGS_ROLLBACK_MANIFEST_CHECKBOX"))
         self.rollback_manifest_checkbox.setChecked(bool(rollback_manifest_enabled))
@@ -491,18 +477,6 @@ class SettingsDialog(QDialog):
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
 
-    def _browse_for_directory(self) -> None:
-        current = Path(self.starting_directory_input.text().strip())
-        start_dir = str(current) if current.exists() and current.is_dir() else str(Path.home())
-
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            text("DIALOG_SELECT_STARTING_DIRECTORY"),
-            start_dir,
-        )
-        if folder:
-            self.starting_directory_input.setText(folder)
-
     def _confirm_reset_all_settings(self) -> None:
         confirmation = QMessageBox.question(
             self,
@@ -521,9 +495,6 @@ class SettingsDialog(QDialog):
         file_handling = DEFAULT_CONFIG.get("file_handling", {})
         dedupe = file_handling.get("dedupe", {}) if isinstance(file_handling, dict) else {}
 
-        self.starting_directory_input.setText(
-            str(file_handling.get("starting_directory", "")) if isinstance(file_handling, dict) else ""
-        )
         self.rollback_manifest_checkbox.setChecked(
             bool(file_handling.get("rollback_manifest_enabled", False))
             if isinstance(file_handling, dict)
@@ -532,9 +503,6 @@ class SettingsDialog(QDialog):
         default_mode = str(dedupe.get("match_mode", "strict")) if isinstance(dedupe, dict) else "strict"
         index = self.dedupe_match_mode_combo.findData(default_mode)
         self.dedupe_match_mode_combo.setCurrentIndex(index if index >= 0 else 0)
-
-    def starting_directory(self) -> str:
-        return self.starting_directory_input.text().strip()
 
     def rollback_manifest_enabled(self) -> bool:
         return self.rollback_manifest_checkbox.isChecked()

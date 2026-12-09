@@ -385,11 +385,9 @@ Persisted settings include:
 - Recursive search toggle
 - Max file count
 - Naming parameters, including the Guess base name toggle
-- Starting directory
 - Rollback manifest toggle
 - Discovered dedupe controls (`enabled`, `include_near_duplicates`, `match_mode`, `max_pairwise_checks`)
 - Advanced Dedupe controls under `file_handling.bulk_dedupe`, including:
-  - Source folders,
   - Recursive search,
   - Near-duplicate toggle,
   - Match mode,
@@ -397,13 +395,14 @@ Persisted settings include:
   - Max pairwise checks,
   - Keeper-rule preferences.
 - Set Analysis controls under `file_handling.set_analysis`, including:
-  - Set 1 and Set 2 folders,
   - The same scan and keeper-rule options as Advanced Dedupe,
   - Whether to open the destination folder after consolidation.
 - Automatic Sorting preferences under `file_handling.automatic_sorting`:
   - Content type,
   - Grouping strength,
   - Capture-context usage.
+
+Advanced Dedupe source folders and Set Analysis folders are kept only for the current session. They are omitted from saved settings; values from older configuration files are ignored and removed on the next save. Load Folder starts in the operating system's Downloads folder, falling back to the home folder if Downloads is unavailable. The starting-directory setting has been removed, and older saved values are also discarded.
 
 Defaults are anchored in `core/config_schema.py` and merged by `core/config_manager.py`.
 

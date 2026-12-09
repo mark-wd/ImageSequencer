@@ -33,8 +33,6 @@ TOOLTIPS: Final[dict[str, str]] = {
     "MOVE_BEFORE": "Move the current Sequence item one position earlier.",
     "MOVE_AFTER": "Move the current Sequence item one position later.",
     "DEDUPLICATE_DISCOVERED": "Find duplicate images in Discovered (exact + near matching), keep the best version, and move confirmed duplicates to Trash.",
-    "SETTINGS_STARTING_DIRECTORY": "Default folder shown in Open Folder. Saved for next launch.",
-    "SETTINGS_BROWSE": "Choose the default starting folder shown by Open Folder.",
     "SETTINGS_ROLLBACK_MANIFEST": "When enabled, writes rollback manifests to the app's rollback folder.",
     "SETTINGS_DEDUPE_MATCH_MODE": "Choose duplicate matching strictness. Strict is safer; Lenient catches more look-alikes.",
     "BULK_DEDUPE_MATCH_MODE": "Choose Advanced Dedupe matching strictness. Similar finds images that are about 85% alike, including burst shots, exposure changes, and slight framing differences. Review its matches carefully.",

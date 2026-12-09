@@ -44,7 +44,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         ],
         "recursive_search": True,
         "max_file_count": 2000,
-        "starting_directory": "",
         "rollback_manifest_enabled": False,
         "automatic_sorting": {
             "grouping_strength": "balanced",
@@ -99,6 +98,26 @@ LEGACY_BULK_DEDUPE_DEFAULTS: dict[str, Any] = {
     "max_total_files": 50000,
     "max_pairwise_checks": 500000,
 }
+
+
+def persistent_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Copy settings without session-only folders or the retired starting directory."""
+    result = deepcopy(config)
+    for key_path in (
+        "file_handling.starting_directory",
+        "file_handling.bulk_dedupe.source_folders",
+        "file_handling.set_analysis.set_1_folders",
+        "file_handling.set_analysis.set_2_folders",
+    ):
+        keys = key_path.split(".")
+        node = result
+        for key in keys[:-1]:
+            node = node.get(key)
+            if not isinstance(node, dict):
+                break
+        else:
+            node.pop(keys[-1], None)
+    return result
 
 
 def build_config_with_defaults(user_config: dict[str, Any] | None) -> dict[str, Any]:

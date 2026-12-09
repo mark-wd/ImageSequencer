@@ -13,7 +13,7 @@ from typing import Literal
 from urllib.parse import unquote, urlparse
 
 import shiboken6
-from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSize, QStandardPaths, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -1217,8 +1217,6 @@ class MainWindow(QMainWindow):
             self.load_folder(Path(folder))
 
     def open_settings_dialog(self) -> None:
-        current_starting_directory = ""
-        configured_starting_directory = str(config.get("file_handling.starting_directory", "") or "").strip()
         rollback_manifest_enabled = bool(
             config.get("file_handling.rollback_manifest_enabled", False)
         )
@@ -1228,15 +1226,7 @@ class MainWindow(QMainWindow):
         if dedupe_match_mode not in DEDUPE_MATCH_MODE_THRESHOLDS:
             dedupe_match_mode = "strict"
 
-        if self.current_folder is not None:
-            current_starting_directory = str(self.current_folder)
-        elif configured_starting_directory:
-            current_starting_directory = configured_starting_directory
-        else:
-            current_starting_directory = self._resolve_open_dialog_start_directory()
-
         dialog = SettingsDialog(
-            current_starting_directory,
             rollback_manifest_enabled,
             dedupe_match_mode,
             self,
@@ -1247,12 +1237,10 @@ class MainWindow(QMainWindow):
         if dialog.reset_requested():
             config.reset_to_defaults(auto_save=False)
 
-        new_starting_directory = dialog.starting_directory()
         new_rollback_manifest_enabled = dialog.rollback_manifest_enabled()
         new_dedupe_match_mode = dialog.dedupe_match_mode()
         if new_dedupe_match_mode not in DEDUPE_MATCH_MODE_THRESHOLDS:
             new_dedupe_match_mode = "strict"
-        config.set("file_handling.starting_directory", new_starting_directory, auto_save=False)
         config.set(
             "file_handling.rollback_manifest_enabled",
             new_rollback_manifest_enabled,
@@ -1872,15 +1860,9 @@ class MainWindow(QMainWindow):
         return {str(value).lower().strip() for value in config.get(f"file_handling.{key}", [])}
 
     def _resolve_open_dialog_start_directory(self) -> str:
-        configured = str(config.get("file_handling.starting_directory", "") or "").strip()
-        if configured:
-            configured_path = Path(configured)
-            if configured_path.exists() and configured_path.is_dir():
-                return str(configured_path)
-
-        downloads = Path.home() / "Downloads"
-        if downloads.exists() and downloads.is_dir():
-            return str(downloads)
+        downloads = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+        if downloads and Path(downloads).is_dir():
+            return downloads
 
         return str(Path.home())
 

@@ -9,7 +9,7 @@ from typing import Any
 
 from .app_paths import config_path as default_config_path
 from .app_paths import legacy_config_path
-from .config_schema import build_config_with_defaults
+from .config_schema import build_config_with_defaults, persistent_config
 
 
 class ConfigManager:
@@ -33,7 +33,9 @@ class ConfigManager:
                 _set_aside_invalid_file(active_path)
             except OSError:
                 pass
-        self._config = build_config_with_defaults(loaded if isinstance(loaded, dict) else None)
+        self._config = build_config_with_defaults(
+            persistent_config(loaded) if isinstance(loaded, dict) else None
+        )
 
     def save(self) -> None:
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,7 +43,7 @@ class ConfigManager:
         # truncated settings file behind.
         pending_path = self.config_path.with_name(self.config_path.name + ".tmp")
         with pending_path.open("w", encoding="utf-8") as f:
-            json.dump(self._config, f, indent=2, ensure_ascii=False)
+            json.dump(persistent_config(self._config), f, indent=2, ensure_ascii=False)
         os.replace(pending_path, self.config_path)
 
     def get(self, key_path: str, default: Any = None) -> Any:
