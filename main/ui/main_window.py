@@ -542,6 +542,7 @@ class MainWindow(QMainWindow):
         self.resize(width, height)
 
         self.current_folder: Path | None = None
+        self._last_loaded_folder: Path | None = None
         self._preview_context: Literal["available", "sequence"] | None = None
         self._preview_context_index: int | None = None
         self._preview_source_path: Path | None = None
@@ -2303,7 +2304,10 @@ class MainWindow(QMainWindow):
         if not restored_preview:
             self._clear_preview(text("PREVIEW_SELECT_IMAGE"))
 
-        self._maybe_apply_guessed_base_name(result.folder)
+        self._maybe_apply_guessed_base_name(
+            result.folder, force=result.folder != self._last_loaded_folder
+        )
+        self._last_loaded_folder = result.folder
         self._refresh_button_states()
 
     def _restore_sequence_after_reload(self, sequence_paths: list[str]) -> None:
@@ -2905,10 +2909,10 @@ class MainWindow(QMainWindow):
             )
         )
 
-    def _maybe_apply_guessed_base_name(self, folder: Path) -> None:
+    def _maybe_apply_guessed_base_name(self, folder: Path, *, force: bool = False) -> None:
         if not self.guess_base_name_btn.isChecked():
             return
-        if not self._should_replace_base_name_with_guess():
+        if not force and not self._should_replace_base_name_with_guess():
             return
 
         guessed_name = guess_base_name(
