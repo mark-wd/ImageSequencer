@@ -2559,14 +2559,14 @@ class MainWindow(QMainWindow):
             trash_result,
         )
 
-    def _finalize_discovered_dedupe_trash(self, scan_result, trash_result) -> None:
+    def _remove_trashed_from_available(self, trash_result) -> int:
         moved_path_keys = {str(path) for path in trash_result.moved_paths}
 
         removed_count = 0
         with self._file_lists_frozen():
             for row in range(self.available_list.count() - 1, -1, -1):
                 item = self.available_list.item(row)
-                if item is None or not self._is_image_item(item):
+                if item is None:
                     continue
 
                 path_key = str(item.data(Qt.UserRole))
@@ -2584,6 +2584,11 @@ class MainWindow(QMainWindow):
                 self._set_preview_from_context("available", self.available_list.row(selected_items[0]))
             elif not self.sequence_list.selectedItems():
                 self._clear_preview(text("PREVIEW_SELECT_IMAGE"))
+
+        return removed_count
+
+    def _finalize_discovered_dedupe_trash(self, scan_result, trash_result) -> None:
+        removed_count = self._remove_trashed_from_available(trash_result)
 
         failure_count = len(trash_result.failures)
         if failure_count > 0:
@@ -3161,9 +3166,44 @@ class MainWindow(QMainWindow):
         menu = QMenu(widget)
         self._apply_popup_menu_style(menu, font_for_role(self.menuBar().font(), "menu"))
         open_action = menu.addAction(text("MENU_OPEN_ASSOCIATED_APP"))
+        trash_action = None
+        if widget is self.available_list:
+            trash_action = menu.addAction(text("MENU_MOVE_TO_TRASH"))
         chosen_action = menu.exec(widget.viewport().mapToGlobal(viewport_pos))
         if chosen_action == open_action:
             self._open_with_associated_app(item_path)
+        elif trash_action is not None and chosen_action == trash_action:
+            # Right-clicking inside the selection acts on the whole selection, as in a file manager.
+            target_items = widget.selectedItems() if item.isSelected() else [item]
+            self._trash_discovered_items(target_items)
+
+    def _trash_discovered_items(self, items: list[QListWidgetItem]) -> None:
+        paths = [self._item_path(item) for item in items]
+        worker = TrashPathsWorker(paths)
+        self._start_worker(
+            worker,
+            detail_text=text("LOADING_TRASH_PROGRESS").format(current=0, total=len(paths)),
+            finished_handler=self._on_discovered_items_trash_finished,
+            error_title=text("DIALOG_TRASH_FAILURE_TITLE"),
+        )
+
+    def _on_discovered_items_trash_finished(self, trash_result) -> None:
+        self._pending_job_completion_action = lambda: self._finalize_discovered_items_trash(trash_result)
+
+    def _finalize_discovered_items_trash(self, trash_result) -> None:
+        removed_count = self._remove_trashed_from_available(trash_result)
+        if trash_result.failures:
+            QMessageBox.warning(
+                self,
+                text("DIALOG_TRASH_FAILURE_TITLE"),
+                text("DIALOG_TRASH_FAILURE_BODY").format(
+                    moved=removed_count,
+                    failed=len(trash_result.failures),
+                    details=self._trash_failure_details(trash_result.failures),
+                ),
+            )
+        self.statusBar().showMessage(text("STATUS_MOVED_TO_TRASH").format(count=removed_count), 4000)
+        self._refresh_button_states()
 
     def _open_with_associated_app(self, path: Path) -> None:
         if not path.exists():

@@ -333,9 +333,9 @@ Every file receives exactly one classification:
 ## Context menu contract (both panes)
 
 - Right-click is supported on **Discovered** and **Sequence** panes.
-- Menu currently contains a single action: **Open with associated app**.
-- The action opens the selected file in the OS-associated external app.
-- This does **not** alter sequence/discovered membership or rename workflow state.
+- **Open with associated app** opens the clicked file in the OS-associated external app. It does **not** alter sequence/discovered membership or rename workflow state.
+- **Move to Trash** is offered on **Discovered** only. It acts on the whole selection when the clicked item is selected, otherwise on the clicked item alone.
+- Only successfully trashed files are removed from the Discovered tray; failures are reported and their items stay.
 
 ---
 
