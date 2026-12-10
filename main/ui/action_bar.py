@@ -14,27 +14,27 @@ class ReplicableActionBar(QFrame):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setFrameShape(QFrame.NoFrame)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
         self._root_layout = QHBoxLayout(self)
         self._root_layout.setContentsMargins(0, 0, 0, 0)
         self._root_layout.setSpacing(0)
 
         self._left_container = QWidget(self)
-        self._left_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._left_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._left_layout = QHBoxLayout(self._left_container)
         self._left_layout.setContentsMargins(0, 0, 0, 0)
         self._left_layout.setSpacing(8)
 
         self._center_container = QWidget(self)
-        self._center_container.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self._center_container.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self._center_layout = QHBoxLayout(self._center_container)
         self._center_layout.setContentsMargins(0, 0, 0, 0)
         self._center_layout.setSpacing(8)
 
         self._right_container = QWidget(self)
-        self._right_container.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self._right_container.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self._right_layout = QHBoxLayout(self._right_container)
         self._right_layout.setContentsMargins(0, 0, 0, 0)
         self._right_layout.setSpacing(8)

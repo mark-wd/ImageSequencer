@@ -40,11 +40,11 @@ class AutomaticSortingSequenceIntegrationTests(unittest.TestCase):
             moved_count = window._move_available_paths_to_sequence([paths[3], paths[1]])
 
             sequence_paths = [
-                Path(str(window.sequence_list.item(row).data(Qt.UserRole)))
+                Path(str(window.sequence_list.item(row).data(Qt.ItemDataRole.UserRole)))
                 for row in range(window.sequence_list.count())
             ]
             available_paths = [
-                Path(str(window.available_list.item(row).data(Qt.UserRole)))
+                Path(str(window.available_list.item(row).data(Qt.ItemDataRole.UserRole)))
                 for row in range(window.available_list.count())
             ]
             self.assertEqual(moved_count, 2)

@@ -4,9 +4,7 @@
 
 Turn a folder full of images into an ordered collection. Arrange pictures, rename them in batches, remove duplicates, and bring overlapping collections together, all in one app.
 
-Made for photo books, animation frames, reference boards, comic books, scans, and any image folder that needs sorting. Free, open source, and local: your images stay on your drives.
-
-See the [changelog](CHANGELOG.md) for what's new in 1.2.0.
+Made for photo books, animation frames, reference boards, comics, scans, and any image folder that needs sorting. Free, open source, and local: your images stay on your drives.
 
 ## The tools
 
@@ -16,19 +14,17 @@ See the [changelog](CHANGELOG.md) for what's new in 1.2.0.
 - **Advanced Dedupe** — Search several folders at once. Choose Strict, Lenient, or Similar matching, compare the results, and select which copies to keep before confirming cleanup.
 - **Set Analysis** — Compare two image collections to see what they share and what is unique to each. Review the best versions, keep the unique images, and move the final selection into one folder.
 
-You can also scan subfolders, switch thumbnail sizes, show video files for reference, and open files in their usual app. Your settings are remembered between sessions, except for folder selections. Load Folder starts in your Downloads folder.
+You can also scan subfolders, switch thumbnail sizes, show video files for reference, and open files in their usual app. Your settings are remembered between sessions, except for folder selections.
 
 ## Get started
 
 **Windows:** download `ImageSequencer-windows.zip` from the [latest release](../../releases/latest), extract it, and run `ImageSequencer.exe`. No Python installation needed. Windows is the main supported platform; running from source on macOS and Linux is supported on a best effort basis.
 
 1. Drop a folder into the app or click **Load Folder**.
-2. Move images from **Discovered** to **Sequence** and arrange them. Use sorting or cleanup whenever you need it.
+2. Move images from **Discovered** to **Sequence** and arrange them, or use **Automatic Sorting**.
 3. Set your naming options, check **Preview Rename Plan** if desired, then click **Execute Rename**.
 
 Only files in **Sequence** are renamed. Confirmed duplicate removals go to Trash or the Recycle Bin.
-
-Supported image formats include JPEG, PNG, WebP, BMP, GIF, and TIFF.
 
 <details>
 <summary>Run from source</summary>
@@ -57,7 +53,7 @@ python -m PyInstaller --noconfirm --clean --windowed --name ImageSequencer --ico
 
 The app is built into `dist\ImageSequencer\`. Distribute that whole folder.
 
-GitHub Actions runs the tests and the same build on every push. Pushing a version tag such as `v1.2.0` also publishes the zipped build as a GitHub release.
+GitHub Actions runs the tests and the same build on every push.
 
 Settings and `startup-error.log` are stored in `%LOCALAPPDATA%\ImageSequencer\` on Windows, `~/Library/Application Support/ImageSequencer/` on macOS, and `${XDG_CONFIG_HOME:-~/.config}/ImageSequencer/` on Linux.
 

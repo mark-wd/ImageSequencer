@@ -96,23 +96,23 @@ class RenamePreviewDialog(QDialog):
         table = QTableWidget(len(plan), 3)
         table.setHorizontalHeaderLabels(list(text_tuple("RENAME_PREVIEW_TABLE_HEADERS")))
         table.verticalHeader().setVisible(False)
-        table.setEditTriggers(QTableWidget.NoEditTriggers)
-        table.setSelectionBehavior(QTableWidget.SelectRows)
-        table.setSelectionMode(QTableWidget.SingleSelection)
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
 
         for row, entry in enumerate(plan):
             number_item = QTableWidgetItem(str(row + 1))
-            number_item.setTextAlignment(Qt.AlignCenter)
+            number_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             table.setItem(row, 0, number_item)
             table.setItem(row, 1, QTableWidgetItem(entry.source_path.name))
             table.setItem(row, 2, QTableWidgetItem(entry.target_path.name))
 
         layout.addWidget(table)
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         button_box.accepted.connect(self.accept)
         layout.addWidget(button_box)
 
@@ -130,7 +130,7 @@ class AboutDialog(QDialog):
 
         icon_label = QLabel()
         icon_label.setPixmap(application_icon().pixmap(QSize(192, 192), self.devicePixelRatioF()))
-        icon_label.setAlignment(Qt.AlignCenter)
+        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(icon_label)
 
         base_font = self.font()
@@ -142,36 +142,36 @@ class AboutDialog(QDialog):
         title_label = QLabel(text("APP_NAME"))
         title_label.setFont(title_font)
         title_label.setWordWrap(True)
-        title_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(title_label)
 
         description_label = QLabel(text("ABOUT_DESCRIPTION"))
         description_label.setFont(body_font)
         description_label.setWordWrap(True)
-        description_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        description_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(description_label)
 
         details_layout = QFormLayout()
         details_layout.setContentsMargins(0, 4, 0, 0)
         details_layout.setHorizontalSpacing(14)
         details_layout.setVerticalSpacing(8)
-        details_layout.setLabelAlignment(Qt.AlignLeft | Qt.AlignTop)
+        details_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
 
         version_value = QLabel(text("APP_VERSION"))
         version_value.setFont(detail_font)
-        version_value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        version_value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         license_value = QLabel(text("APP_LICENSE"))
         license_value.setFont(detail_font)
         license_value.setWordWrap(True)
-        license_value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        license_value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         author_value = QLabel(
             f"<a href='{text('APP_AUTHOR_URL')}'>{text('APP_AUTHOR')}</a>"
         )
         author_value.setFont(detail_font)
-        author_value.setTextFormat(Qt.RichText)
-        author_value.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        author_value.setTextFormat(Qt.TextFormat.RichText)
+        author_value.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         author_value.setOpenExternalLinks(True)
 
         details_layout.addRow(self._detail_caption(text("ABOUT_VERSION_LABEL"), caption_font), version_value)
@@ -181,7 +181,7 @@ class AboutDialog(QDialog):
 
         layout.addStretch(1)
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         button_box.setFont(body_font)
         button_box.accepted.connect(self.accept)
         layout.addWidget(button_box)
@@ -193,7 +193,7 @@ class AboutDialog(QDialog):
     def _detail_caption(self, text_value: str, font) -> QLabel:
         label = QLabel(text_value)
         label.setFont(font)
-        label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         return label
 
     def _apply_responsive_width(self, text_widgets: list[QLabel]) -> None:
@@ -271,8 +271,8 @@ class AutomaticSortingDialog(QDialog):
         layout.addLayout(form)
         layout.addStretch(1)
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        analyze_button = button_box.button(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        analyze_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         if analyze_button is not None:
             analyze_button.setText(text("BUTTON_ANALYZE_AUTOMATIC_SORTING"))
         button_box.accepted.connect(self.accept)
@@ -317,7 +317,7 @@ class AutomaticSortingResultsDialog(QDialog):
         layout.addWidget(hint)
 
         self.group_list = QListWidget()
-        self.group_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.group_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.group_list.setSpacing(5)
         layout.addWidget(self.group_list, 1)
 
@@ -343,8 +343,8 @@ class AutomaticSortingResultsDialog(QDialog):
             uncertain_list.setMaximumHeight(128)
             layout.addWidget(uncertain_list)
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        apply_button = button_box.button(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        apply_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         if apply_button is not None:
             apply_button.setText(text("BUTTON_APPLY_AUTOMATIC_SORTING"))
         button_box.accepted.connect(self.accept)
@@ -390,14 +390,14 @@ class AutomaticSortingResultsDialog(QDialog):
 
     def _build_thumbnail_list(self, paths: Sequence[Path]) -> QListWidget:
         widget = QListWidget()
-        widget.setViewMode(QListView.IconMode)
-        widget.setMovement(QListView.Static)
-        widget.setResizeMode(QListView.Adjust)
-        widget.setSelectionMode(QAbstractItemView.NoSelection)
+        widget.setViewMode(QListView.ViewMode.IconMode)
+        widget.setMovement(QListView.Movement.Static)
+        widget.setResizeMode(QListView.ResizeMode.Adjust)
+        widget.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         widget.setIconSize(self._THUMB_SIZE)
         widget.setGridSize(QSize(118, 116))
         widget.setMinimumHeight(116)
-        widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for path in paths:
             item = QListWidgetItem(self._thumbnail_icon(path), path.name)
             item.setToolTip(str(path))
@@ -472,7 +472,7 @@ class SettingsDialog(QDialog):
 
         layout.addLayout(form_layout)
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
@@ -482,10 +482,10 @@ class SettingsDialog(QDialog):
             self,
             text("DIALOG_RESET_SETTINGS_TITLE"),
             text("DIALOG_RESET_SETTINGS_BODY"),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if confirmation != QMessageBox.Yes:
+        if confirmation != QMessageBox.StandardButton.Yes:
             return
 
         self._reset_requested = True
@@ -521,19 +521,19 @@ class BulkFolderListWidget(QListWidget):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
-        self.setDragDropMode(QAbstractItemView.DropOnly)
-        self.setDefaultDropAction(Qt.CopyAction)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+        self.setDefaultDropAction(Qt.DropAction.CopyAction)
 
     def dragEnterEvent(self, event) -> None:  # type: ignore[override]
         if self._has_folder_urls(event.mimeData()):
-            event.setDropAction(Qt.CopyAction)
+            event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
             return
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event) -> None:  # type: ignore[override]
         if self._has_folder_urls(event.mimeData()):
-            event.setDropAction(Qt.CopyAction)
+            event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
             return
         super().dragMoveEvent(event)
@@ -573,7 +573,7 @@ class BulkFolderListWidget(QListWidget):
                     added_any = True
 
         if added_any:
-            event.setDropAction(Qt.CopyAction)
+            event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
             return
 
@@ -728,7 +728,7 @@ class BulkDedupeDialog(QDialog, _ScanOptionsMixin, _RuleOptionsMixin):
 
         self.folder_list = BulkFolderListWidget()
         self.folder_list.setToolTip(TOOLTIPS["BULK_DEDUPE_SOURCE_FOLDERS"])
-        self.folder_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.folder_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         for folder in source_folders:
             self.folder_list.add_folder(folder)
         layout.addWidget(self.folder_list, 1)
@@ -766,8 +766,8 @@ class BulkDedupeDialog(QDialog, _ScanOptionsMixin, _RuleOptionsMixin):
             prefer_larger_file_size=prefer_larger_file_size,
         )
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok_button = button_box.button(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
             ok_button.setText(text("BUTTON_SCAN_DUPLICATES"))
         button_box.accepted.connect(self._validate_and_accept)
@@ -859,8 +859,8 @@ class SetAnalysisDialog(QDialog, _ScanOptionsMixin, _RuleOptionsMixin):
             prefer_larger_file_size=prefer_larger_file_size,
         )
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok_button = button_box.button(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
             ok_button.setText(text("BUTTON_ANALYZE_SETS"))
         button_box.accepted.connect(self._validate_and_accept)
@@ -883,7 +883,7 @@ class SetAnalysisDialog(QDialog, _ScanOptionsMixin, _RuleOptionsMixin):
         container_layout.addWidget(label)
 
         folder_list = BulkFolderListWidget()
-        folder_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        folder_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         folder_list.setToolTip(TOOLTIPS[tooltip_key])
         for folder in initial_folders:
             folder_list.add_folder(folder)
@@ -992,8 +992,8 @@ class SetAnalysisResultsDialog(QDialog):
         self._populate_final_strip()
         self._update_swap_button_state()
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok_button = button_box.button(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
             ok_button.setText(text("BUTTON_CONSOLIDATE_SET"))
         button_box.accepted.connect(self.accept)
@@ -1017,23 +1017,23 @@ class SetAnalysisResultsDialog(QDialog):
 
     def _build_thumb_list(self, *, reorderable: bool) -> QListWidget:
         widget = QListWidget()
-        widget.setSelectionMode(QAbstractItemView.SingleSelection)
-        widget.setViewMode(QListView.IconMode)
-        widget.setFlow(QListView.LeftToRight)
+        widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        widget.setViewMode(QListView.ViewMode.IconMode)
+        widget.setFlow(QListView.Flow.LeftToRight)
         widget.setWrapping(True)
-        widget.setResizeMode(QListView.Adjust)
-        widget.setMovement(QListView.Snap if reorderable else QListView.Static)
+        widget.setResizeMode(QListView.ResizeMode.Adjust)
+        widget.setMovement(QListView.Movement.Snap if reorderable else QListView.Movement.Static)
         widget.setIconSize(self._PREVIEW_THUMB_SIZE)
         widget.setGridSize(QSize(self._PREVIEW_THUMB_SIZE.width() + 38, self._PREVIEW_THUMB_SIZE.height() + 36))
         widget.setSpacing(8)
         if reorderable:
-            widget.setDragDropMode(QAbstractItemView.InternalMove)
-            widget.setDefaultDropAction(Qt.MoveAction)
+            widget.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+            widget.setDefaultDropAction(Qt.DropAction.MoveAction)
             widget.setDragEnabled(True)
             widget.setAcceptDrops(True)
             widget.viewport().setAcceptDrops(True)
         else:
-            widget.setDragDropMode(QAbstractItemView.NoDragDrop)
+            widget.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
         widget.itemSelectionChanged.connect(self._on_any_selection_changed)
         return widget
 
@@ -1092,7 +1092,7 @@ class SetAnalysisResultsDialog(QDialog):
         item.setData(SET_ANALYSIS_PATH_ROLE, str(member.path))
         item.setData(SET_ANALYSIS_CLUSTER_ROLE, cluster_index)
         item.setData(SET_ANALYSIS_CLASS_ROLE, member.classification)
-        item.setTextAlignment(Qt.AlignHCenter)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
         return item
 
     def _item_tooltip(
@@ -1123,7 +1123,7 @@ class SetAnalysisResultsDialog(QDialog):
         canvas = QPixmap(size)
         canvas.fill(QColor("#111111"))
         painter = QPainter(canvas)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.fillRect(canvas.rect(), QColor("#181818"))
         pen = QPen(border_color)
         pen.setWidth(4)
@@ -1310,8 +1310,8 @@ class SetConsolidationDialog(QDialog):
         form.addRow(self.open_after_checkbox)
         layout.addLayout(form)
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok_button = button_box.button(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
             ok_button.setText(text("BUTTON_EXECUTE_CONSOLIDATION"))
         button_box.accepted.connect(self._validate_and_accept)
@@ -1374,24 +1374,24 @@ class BulkDedupeResultsDialog(QDialog):
         self._table.setHorizontalHeaderLabels(list(text_tuple("BULK_RESULTS_TABLE_HEADERS")))
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(78)
-        self._table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self._table.setSelectionBehavior(QTableWidget.SelectRows)
-        self._table.setSelectionMode(QTableWidget.SingleSelection)
-        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        self._table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Fixed)
-        self._table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Fixed)
+        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self._table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
         self._table.setColumnWidth(5, 154)
         self._table.setColumnWidth(6, 82)
 
         self._populate_table()
         layout.addWidget(self._table, 1)
 
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok_button = button_box.button(QDialogButtonBox.Ok)
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
             ok_button.setText(text("BUTTON_MOVE_LOSERS_TO_RECYCLE_BIN"))
         button_box.accepted.connect(self.accept)
@@ -1463,7 +1463,7 @@ class BulkDedupeResultsDialog(QDialog):
                 path,
             )
         )
-        layout.addWidget(button, 0, Qt.AlignCenter)
+        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignCenter)
         return container
 
     def _swap_group_keeper(self, group_index: int, new_keeper_path: Path) -> None:
@@ -1499,7 +1499,7 @@ class BulkDedupeResultsDialog(QDialog):
 
     def _build_preview_thumb_label(self, path: Path) -> QLabel:
         label = QLabel()
-        label.setAlignment(Qt.AlignCenter)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setFixedSize(self._PREVIEW_THUMB_SIZE)
         label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         label.setStyleSheet(

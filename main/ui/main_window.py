@@ -13,7 +13,7 @@ from typing import Literal
 from urllib.parse import unquote, urlparse
 
 import shiboken6
-from PySide6.QtCore import QEvent, QSize, QStandardPaths, Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QEvent, QRect, QSize, QStandardPaths, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -92,9 +92,13 @@ from .typography import em_width, font_for_role
 from .tooltips import TOOLTIPS
 
 
-ITEM_KIND_ROLE = int(Qt.UserRole) + 1
+ITEM_KIND_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 ITEM_KIND_IMAGE = "image"
 ITEM_KIND_VIDEO = "video"
+PreviewContext = Literal["available", "sequence"]
+# Linear size of the previous/next previews relative to the selected image as displayed:
+# their height is capped at this fraction of its height, their area at the square of it.
+SIDE_PREVIEW_SCALE = 0.7
 # Toolbar progress text for worker phases that report a current/total pair.
 PHASE_PROGRESS_TEMPLATES = {
     "automatic_sorting_features": "Appearance • {current}/{total}",
@@ -154,7 +158,7 @@ class StrictReorderListWidget(QListWidget):
     def dragEnterEvent(self, event) -> None:  # type: ignore[override]
         source = event.source()
         if self._strict_reorder_enabled and isinstance(source, QListWidget):
-            event.setDropAction(Qt.MoveAction)
+            event.setDropAction(Qt.DropAction.MoveAction)
             self._drag_active = True
             if not self._edge_autoscroll_timer.isActive():
                 self._edge_autoscroll_timer.start()
@@ -165,7 +169,7 @@ class StrictReorderListWidget(QListWidget):
     def dragMoveEvent(self, event) -> None:  # type: ignore[override]
         source = event.source()
         if self._strict_reorder_enabled and isinstance(source, QListWidget):
-            event.setDropAction(Qt.MoveAction)
+            event.setDropAction(Qt.DropAction.MoveAction)
             self._drag_active = True
             event.accept()
             if not self._edge_autoscroll_timer.isActive():
@@ -199,18 +203,18 @@ class StrictReorderListWidget(QListWidget):
 
         before_items = [self.item(row) for row in range(before_count)]
         before_order_keys = [
-            str(item.data(Qt.UserRole))
+            str(item.data(Qt.ItemDataRole.UserRole))
             for item in before_items
-            if item is not None and item.data(Qt.UserRole) is not None
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) is not None
         ]
 
         selected_rows = sorted({idx.row() for idx in self.selectedIndexes()})
         selected_keys_in_order = [
-            str(before_items[row].data(Qt.UserRole))
+            str(before_items[row].data(Qt.ItemDataRole.UserRole))
             for row in selected_rows
             if 0 <= row < len(before_items)
             and before_items[row] is not None
-            and before_items[row].data(Qt.UserRole) is not None
+            and before_items[row].data(Qt.ItemDataRole.UserRole) is not None
         ]
         selected_keys = set(selected_keys_in_order)
 
@@ -231,8 +235,8 @@ class StrictReorderListWidget(QListWidget):
 
         current_item = self.currentItem()
         current_key = (
-            str(current_item.data(Qt.UserRole))
-            if current_item is not None and current_item.data(Qt.UserRole) is not None
+            str(current_item.data(Qt.ItemDataRole.UserRole))
+            if current_item is not None and current_item.data(Qt.ItemDataRole.UserRole) is not None
             else None
         )
 
@@ -252,7 +256,7 @@ class StrictReorderListWidget(QListWidget):
             item = self.item(row)
             if item is None:
                 continue
-            key = item.data(Qt.UserRole)
+            key = item.data(Qt.ItemDataRole.UserRole)
             if key is None:
                 continue
             key_str = str(key)
@@ -277,7 +281,7 @@ class StrictReorderListWidget(QListWidget):
             item = self.item(row)
             if item is None:
                 continue
-            key = item.data(Qt.UserRole)
+            key = item.data(Qt.ItemDataRole.UserRole)
             if key is not None and str(key) in selected_keys:
                 item.setSelected(True)
             if current_key is not None and key is not None and str(key) == current_key and current_row < 0:
@@ -339,13 +343,13 @@ class StrictReorderListWidget(QListWidget):
         if inserted_rows:
             self.setCurrentRow(inserted_rows[0])
 
-        event.setDropAction(Qt.MoveAction)
+        event.setDropAction(Qt.DropAction.MoveAction)
         event.accept()
         self.viewport().update()
         return True
 
     def _apply_item_view_hints(self, item: QListWidgetItem) -> None:
-        item.setTextAlignment(Qt.AlignHCenter)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
         grid_size = self.gridSize()
         if grid_size.width() > 0 and grid_size.height() > 0:
             item.setSizeHint(grid_size)
@@ -415,7 +419,7 @@ class StrictReorderListWidget(QListWidget):
         h_step_px = max(20, hbar.singleStep())
 
         if y_steps != 0:
-            if event.modifiers() & Qt.ShiftModifier:
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 hbar.setValue(hbar.value() - (y_steps * h_step_px * 2))
             else:
                 vbar.setValue(vbar.value() - (y_steps * v_step_px * 2))
@@ -467,8 +471,8 @@ class StrictReorderListWidget(QListWidget):
         row_tolerance = max(8, self.spacing() + 2)
         entries.sort(key=lambda e: (e[1].top(), e[1].left(), e[0]))
 
-        grouped_rows: list[list[tuple[int, object]]] = []
-        current_group: list[tuple[int, object]] = []
+        grouped_rows: list[list[tuple[int, QRect]]] = []
+        current_group: list[tuple[int, QRect]] = []
         current_top = None
 
         for row, rect in entries:
@@ -498,7 +502,7 @@ class StrictReorderListWidget(QListWidget):
                     return right_row
 
         halo_margin = max(10, self.spacing() + 4)
-        best_candidate: tuple[int, object] | None = None
+        best_candidate: tuple[int, QRect] | None = None
         best_distance: int | None = None
 
         for row, rect in entries:
@@ -543,7 +547,7 @@ class MainWindow(QMainWindow):
 
         self.current_folder: Path | None = None
         self._last_loaded_folder: Path | None = None
-        self._preview_context: Literal["available", "sequence"] | None = None
+        self._preview_context: PreviewContext | None = None
         self._preview_context_index: int | None = None
         self._preview_source_path: Path | None = None
         self._preview_original_pixmap: QPixmap | None = None
@@ -636,7 +640,7 @@ class MainWindow(QMainWindow):
         mime_data = event.mimeData()
         if not self._can_accept_folder_drop(mime_data):
             return False
-        event.setDropAction(Qt.CopyAction)
+        event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
         return True
 
@@ -644,7 +648,7 @@ class MainWindow(QMainWindow):
         mime_data = event.mimeData()
         handled = self._handle_folder_drop_from_mime_data(mime_data)
         if handled:
-            event.setDropAction(Qt.CopyAction)
+            event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
             return True
 
@@ -728,22 +732,22 @@ class MainWindow(QMainWindow):
         file_menu.addAction(exit_action)
 
         toolbar = QToolBar(text("TOOLBAR_MAIN"), self)
-        self.addToolBar(Qt.BottomToolBarArea, toolbar)
+        self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, toolbar)
 
         self.command_bar = ReplicableActionBar(toolbar)
         toolbar.addWidget(self.command_bar)
 
         self.toolbar_loading_area = QWidget()
         self.toolbar_loading_area.setObjectName("toolbarLoadingArea")
-        self.toolbar_loading_area.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        self.toolbar_loading_area.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         toolbar_loading_area_layout = QHBoxLayout(self.toolbar_loading_area)
         toolbar_loading_area_layout.setContentsMargins(0, 0, 0, 0)
         toolbar_loading_area_layout.setSpacing(8)
 
         self.toolbar_loading_chip = QFrame()
         self.toolbar_loading_chip.setObjectName("toolbarLoadingChip")
-        self.toolbar_loading_chip.setFrameShape(QFrame.NoFrame)
-        self.toolbar_loading_chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        self.toolbar_loading_chip.setFrameShape(QFrame.Shape.NoFrame)
+        self.toolbar_loading_chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.toolbar_loading_chip.setMinimumWidth(360)
         toolbar_loading_layout = QVBoxLayout(self.toolbar_loading_chip)
         toolbar_loading_layout.setContentsMargins(8, 5, 8, 5)
@@ -757,7 +761,7 @@ class MainWindow(QMainWindow):
         self.toolbar_loading_detail_label = QLabel("")
         self.toolbar_loading_detail_label.setObjectName("toolbarLoadingDetail")
         self.toolbar_loading_detail_label.setWordWrap(False)
-        self.toolbar_loading_detail_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.toolbar_loading_detail_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
         self.toolbar_loading_progress = QProgressBar()
         self.toolbar_loading_progress.setObjectName("toolbarLoadingProgress")
@@ -778,7 +782,7 @@ class MainWindow(QMainWindow):
         self.cancel_job_btn.setEnabled(False)
 
         toolbar_loading_area_layout.addWidget(self.toolbar_loading_chip, 1)
-        toolbar_loading_area_layout.addWidget(self.cancel_job_btn, 0, Qt.AlignVCenter)
+        toolbar_loading_area_layout.addWidget(self.cancel_job_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self.command_bar.add_left_widget(self.toolbar_loading_area)
 
         self.thumbnail_size_small_btn = QPushButton(text("BUTTON_THUMBNAIL_SMALL"))
@@ -867,14 +871,14 @@ class MainWindow(QMainWindow):
         root = QWidget(self)
         root_layout = QVBoxLayout(root)
 
-        main_splitter = QSplitter(Qt.Vertical)
+        main_splitter = QSplitter(Qt.Orientation.Vertical)
         root_layout.addWidget(main_splitter)
 
         top_widget = QWidget()
         top_layout = QHBoxLayout(top_widget)
         top_layout.setContentsMargins(0, 0, 0, 0)
 
-        top_splitter = QSplitter(Qt.Horizontal)
+        top_splitter = QSplitter(Qt.Orientation.Horizontal)
         top_layout.addWidget(top_splitter)
 
         naming_widget = QWidget()
@@ -928,7 +932,7 @@ class MainWindow(QMainWindow):
         preview_layout = QVBoxLayout(preview_widget)
 
         self.preview_frame = QFrame()
-        self.preview_frame.setFrameShape(QFrame.StyledPanel)
+        self.preview_frame.setFrameShape(QFrame.Shape.StyledPanel)
         self.preview_frame_layout = QVBoxLayout(self.preview_frame)
         self.preview_frame_layout.setContentsMargins(8, 8, 8, 8)
         self.preview_frame_layout.setSpacing(6)
@@ -939,13 +943,13 @@ class MainWindow(QMainWindow):
         self.preview_strip_layout.setSpacing(8)
 
         self.preview_prev_label = QLabel("")
-        self.preview_prev_label.setAlignment(Qt.AlignCenter)
+        self.preview_prev_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_prev_label.setStyleSheet(
             "QLabel { background: #101010; color: #bbb; border: 1px solid #333; }"
         )
 
         self.preview_image_label = QLabel(text("PREVIEW_SELECT_IMAGE"))
-        self.preview_image_label.setAlignment(Qt.AlignCenter)
+        self.preview_image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_image_label.setMinimumSize(300, 220)
         self.preview_image_label.setStyleSheet(
             "QLabel { background: #111; color: #ddd; border: 1px solid #444; }"
@@ -953,7 +957,7 @@ class MainWindow(QMainWindow):
         self.preview_image_label.setScaledContents(False)
 
         self.preview_next_label = QLabel("")
-        self.preview_next_label.setAlignment(Qt.AlignCenter)
+        self.preview_next_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_next_label.setStyleSheet(
             "QLabel { background: #101010; color: #bbb; border: 1px solid #333; }"
         )
@@ -961,6 +965,11 @@ class MainWindow(QMainWindow):
         self.preview_meta_label = QLabel(text("PREVIEW_NONE_SELECTED"))
         self.preview_meta_label.setWordWrap(False)
         self.preview_meta_label.setStyleSheet("color: #9aa3ad;")
+
+        # A pixmap label's minimum size defaults to its pixmap. The side previews are sized
+        # to fit their panels, so they must not hold the panels open in return.
+        for side_label in (self.preview_prev_label, self.preview_next_label):
+            side_label.setMinimumSize(1, 1)
 
         self.preview_strip_layout.addWidget(self.preview_prev_label, 1)
         self.preview_strip_layout.addWidget(self.preview_image_label, 2)
@@ -979,7 +988,7 @@ class MainWindow(QMainWindow):
         bottom_layout.setContentsMargins(0, 0, 0, 0)
         bottom_layout.setSpacing(2)
 
-        file_splitter = QSplitter(Qt.Horizontal)
+        file_splitter = QSplitter(Qt.Orientation.Horizontal)
 
         left_widget = QWidget()
         left_layout = QVBoxLayout(left_widget)
@@ -989,8 +998,8 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.discovered_label)
 
         self.available_list = QListWidget()
-        self.available_list.setSelectionMode(QListWidget.ExtendedSelection)
-        self.available_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.available_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.available_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.available_list.setToolTip(TOOLTIPS["AVAILABLE_LIST"])
         self.available_list.viewport().installEventFilter(self)
         left_layout.addWidget(self.available_list)
@@ -999,7 +1008,7 @@ class MainWindow(QMainWindow):
             text("PLACEHOLDER_DROP_FOLDERS"),
             self.available_list.viewport(),
         )
-        self.available_empty_overlay.setAlignment(Qt.AlignCenter)
+        self.available_empty_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.available_empty_overlay.setWordWrap(True)
         self.available_empty_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.available_empty_overlay.hide()
@@ -1024,10 +1033,10 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.sequence_label)
 
         self.sequence_list = StrictReorderListWidget()
-        self.sequence_list.setSelectionMode(QListWidget.ExtendedSelection)
-        self.sequence_list.setDragDropMode(QListWidget.InternalMove)
-        self.sequence_list.setDefaultDropAction(Qt.MoveAction)
-        self.sequence_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.sequence_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.sequence_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.sequence_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.sequence_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.sequence_list.setToolTip(TOOLTIPS["SEQUENCE_LIST"])
         right_layout.addWidget(self.sequence_list)
 
@@ -1154,7 +1163,7 @@ class MainWindow(QMainWindow):
 
     def _apply_inline_placeholder_style(self, label: QLabel, *, surface: str = "light") -> None:
         text_color = "#8f99a6" if surface == "light" else "#7f8a98"
-        label.setAlignment(Qt.AlignCenter)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setWordWrap(True)
         label.setStyleSheet(
             "QLabel {"
@@ -1917,12 +1926,12 @@ class MainWindow(QMainWindow):
 
     def _apply_toolbar_loading_theme(self, active: bool) -> None:
         palette = self.palette()
-        window = palette.color(QPalette.Window)
-        base = palette.color(QPalette.Base)
-        button = palette.color(QPalette.Button)
-        text = palette.color(QPalette.WindowText)
-        mid = palette.color(QPalette.Mid)
-        highlight = palette.color(QPalette.Highlight)
+        window = palette.color(QPalette.ColorRole.Window)
+        base = palette.color(QPalette.ColorRole.Base)
+        button = palette.color(QPalette.ColorRole.Button)
+        text = palette.color(QPalette.ColorRole.WindowText)
+        mid = palette.color(QPalette.ColorRole.Mid)
+        highlight = palette.color(QPalette.ColorRole.Highlight)
 
         surface = self._blend_colors(window, highlight, 0.14)
         border = self._blend_colors(mid, highlight, 0.38)
@@ -2001,7 +2010,7 @@ class MainWindow(QMainWindow):
         compact = self._compact_loading_text(message)
         available_width = max(120, self.toolbar_loading_chip.width() - 20)
         metrics = QFontMetrics(self.toolbar_loading_detail_label.font())
-        elided = metrics.elidedText(compact, Qt.ElideRight, available_width)
+        elided = metrics.elidedText(compact, Qt.TextElideMode.ElideRight, available_width)
         self.toolbar_loading_detail_label.setText(elided)
         self.toolbar_loading_detail_label.setToolTip(compact if elided != compact else "")
 
@@ -2263,11 +2272,12 @@ class MainWindow(QMainWindow):
 
         restored_preview = False
         if previous_preview_path:
-            preferred_contexts: list[str] = []
-            if previous_preview_context in {"available", "sequence"}:
+            all_contexts: tuple[PreviewContext, ...] = ("available", "sequence")
+            preferred_contexts: list[PreviewContext] = []
+            if previous_preview_context is not None:
                 preferred_contexts.append(previous_preview_context)
             preferred_contexts.extend(
-                context for context in ("available", "sequence") if context not in preferred_contexts
+                context for context in all_contexts if context not in preferred_contexts
             )
             for context in preferred_contexts:
                 widget = self.available_list if context == "available" else self.sequence_list
@@ -2275,7 +2285,7 @@ class MainWindow(QMainWindow):
                     item = widget.item(row)
                     if item is None:
                         continue
-                    if str(item.data(Qt.UserRole)) != previous_preview_path:
+                    if str(item.data(Qt.ItemDataRole.UserRole)) != previous_preview_path:
                         continue
                     self._set_preview_from_context(context, row)
                     restored_preview = True
@@ -2304,7 +2314,7 @@ class MainWindow(QMainWindow):
                     item = self.available_list.item(row)
                     if item is None:
                         continue
-                    if str(item.data(Qt.UserRole)) != path_key:
+                    if str(item.data(Qt.ItemDataRole.UserRole)) != path_key:
                         continue
                     if not self._is_image_item(item):
                         continue
@@ -2347,16 +2357,16 @@ class MainWindow(QMainWindow):
     def _create_item(self, path: Path, kind: str = ITEM_KIND_IMAGE) -> QListWidgetItem:
         item = QListWidgetItem(path.name)
         item.setToolTip(str(path))
-        item.setData(Qt.UserRole, str(path))
+        item.setData(Qt.ItemDataRole.UserRole, str(path))
         item.setData(ITEM_KIND_ROLE, kind)
         if kind == ITEM_KIND_VIDEO:
-            item.setFlags(item.flags() & ~Qt.ItemIsDragEnabled)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
         else:
             self._image_items_by_path[str(path)] = item
         return item
 
     def _item_path(self, item: QListWidgetItem) -> Path:
-        return Path(str(item.data(Qt.UserRole)))
+        return Path(str(item.data(Qt.ItemDataRole.UserRole)))
 
     def _is_video_item(self, item: QListWidgetItem | None) -> bool:
         if item is None:
@@ -2420,7 +2430,7 @@ class MainWindow(QMainWindow):
                 item = self.available_list.item(row)
                 if not self._is_image_item(item):
                     continue
-                key = str(item.data(Qt.UserRole))
+                key = str(item.data(Qt.ItemDataRole.UserRole))
                 if key not in desired_key_set or not Path(key).exists():
                     continue
                 taken = self.available_list.takeItem(row)
@@ -2528,10 +2538,10 @@ class MainWindow(QMainWindow):
                 ),
                 pairs=scan_result.compared_pairs,
             ),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if confirmation != QMessageBox.Yes:
+        if confirmation != QMessageBox.StandardButton.Yes:
             self._pending_discovered_dedupe_scan_result = None
             self.statusBar().showMessage(text("STATUS_DEDUPE_CANCELLED"), 3000)
             return
@@ -2569,7 +2579,7 @@ class MainWindow(QMainWindow):
                 if item is None:
                     continue
 
-                path_key = str(item.data(Qt.UserRole))
+                path_key = str(item.data(Qt.ItemDataRole.UserRole))
                 if path_key not in moved_path_keys:
                     continue
 
@@ -2653,7 +2663,7 @@ class MainWindow(QMainWindow):
         return taken_items
 
     def _discovery_sort_key(self, item: QListWidgetItem) -> tuple[int, str]:
-        item_key = str(item.data(Qt.UserRole))
+        item_key = str(item.data(Qt.ItemDataRole.UserRole))
         return self._discovery_rank.get(item_key, 10**9), item_key
 
     def _return_items_to_available(self, items: list[QListWidgetItem]) -> None:
@@ -2707,7 +2717,7 @@ class MainWindow(QMainWindow):
         sequence: list[ImageItem] = []
         for i in range(self.sequence_list.count()):
             item = self.sequence_list.item(i)
-            path = Path(str(item.data(Qt.UserRole)))
+            path = Path(str(item.data(Qt.ItemDataRole.UserRole)))
             sequence.append(ImageItem(path=path))
         return sequence
 
@@ -2750,10 +2760,10 @@ class MainWindow(QMainWindow):
             self,
             text("DIALOG_CONFIRM_RENAME_TITLE"),
             text("DIALOG_CONFIRM_RENAME_BODY").format(count=len(plan)),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if confirmation != QMessageBox.Yes:
+        if confirmation != QMessageBox.StandardButton.Yes:
             return
 
         rollback_manifest_enabled = bool(
@@ -2912,30 +2922,30 @@ class MainWindow(QMainWindow):
 
     def _configure_file_lists_for_thumbnails(self) -> None:
         for widget in (self.available_list, self.sequence_list):
-            widget.setVerticalScrollMode(QAbstractItemView.ScrollPerItem)
-            widget.setHorizontalScrollMode(QAbstractItemView.ScrollPerItem)
-            widget.setViewMode(QListView.IconMode)
-            widget.setFlow(QListView.LeftToRight)
+            widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerItem)
+            widget.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerItem)
+            widget.setViewMode(QListView.ViewMode.IconMode)
+            widget.setFlow(QListView.Flow.LeftToRight)
             widget.setWrapping(True)
-            widget.setResizeMode(QListView.Adjust)
+            widget.setResizeMode(QListView.ResizeMode.Adjust)
             widget.setSpacing(8)
 
-        self.available_list.setMovement(QListView.Static)
-        self.available_list.setDragDropMode(QAbstractItemView.DragOnly)
+        self.available_list.setMovement(QListView.Movement.Static)
+        self.available_list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.available_list.setDragEnabled(True)
         self.available_list.setAcceptDrops(False)
         self.available_list.viewport().setAcceptDrops(False)
         self.available_list.setDropIndicatorShown(False)
 
-        self.sequence_list.setDragDropMode(QAbstractItemView.DragDrop)
-        self.sequence_list.setDefaultDropAction(Qt.MoveAction)
+        self.sequence_list.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        self.sequence_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.sequence_list.setDragDropOverwriteMode(False)
         self.sequence_list.setDragEnabled(True)
         self.sequence_list.setAcceptDrops(True)
         self.sequence_list.viewport().setAcceptDrops(True)
         self.sequence_list.setDropIndicatorShown(True)
         self.sequence_list.set_strict_reorder_enabled(True)
-        self.sequence_list.setMovement(QListView.Snap)
+        self.sequence_list.setMovement(QListView.Movement.Snap)
 
     def _apply_thumbnail_size_mode(self, mode: str, persist: bool = True) -> None:
         normalized = "big" if mode == "big" else "small"
@@ -2984,7 +2994,7 @@ class MainWindow(QMainWindow):
                 self._apply_item_visual(item, widget)
 
     def _apply_item_visual(self, item: QListWidgetItem, widget: QListWidget) -> None:
-        path = Path(str(item.data(Qt.UserRole)))
+        path = Path(str(item.data(Qt.ItemDataRole.UserRole)))
         item.setText(path.name)
 
         if self._is_video_item(item):
@@ -2993,7 +3003,7 @@ class MainWindow(QMainWindow):
                 icon_size = QSize(18, 18)
             item.setIcon(self._video_icon(icon_size))
 
-            item.setTextAlignment(Qt.AlignHCenter)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
             item.setSizeHint(widget.gridSize())
             return
 
@@ -3009,7 +3019,7 @@ class MainWindow(QMainWindow):
             if item.icon().isNull():
                 item.setIcon(self._placeholder_icon(icon_size))
             self._thumbnail_loader.request(path, icon_size)
-        item.setTextAlignment(Qt.AlignHCenter)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
         item.setSizeHint(widget.gridSize())
 
     def _on_thumbnail_loaded(self, path_key: str, icon_size: QSize, image: QImage) -> None:
@@ -3048,7 +3058,7 @@ class MainWindow(QMainWindow):
         for widget in (self.available_list, self.sequence_list):
             for row in range(widget.count()):
                 candidate = widget.item(row)
-                if str(candidate.data(Qt.UserRole)) == path_key:
+                if str(candidate.data(Qt.ItemDataRole.UserRole)) == path_key:
                     self._image_items_by_path[path_key] = candidate
                     return candidate
         del self._image_items_by_path[path_key]
@@ -3069,7 +3079,7 @@ class MainWindow(QMainWindow):
         if key in self._video_icon_cache:
             return self._video_icon_cache[key]
 
-        base_icon = self.style().standardIcon(QStyle.SP_MediaPlay)
+        base_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
         pixmap = base_icon.pixmap(icon_size)
         if pixmap.isNull():
             fallback = QPixmap(icon_size)
@@ -3232,7 +3242,7 @@ class MainWindow(QMainWindow):
                 text("DIALOG_OPEN_FAILED_BODY").format(path=path, reason=exc),
             )
 
-    def _set_preview_from_context(self, context: str, selected_index: int) -> None:
+    def _set_preview_from_context(self, context: PreviewContext, selected_index: int) -> None:
         widget = self.available_list if context == "available" else self.sequence_list
         selected_item = widget.item(selected_index)
         if context == "available" and self._is_video_item(selected_item):
@@ -3288,7 +3298,7 @@ class MainWindow(QMainWindow):
         paths: list[Path] = []
         for i in range(widget.count()):
             item = widget.item(i)
-            paths.append(Path(str(item.data(Qt.UserRole))))
+            paths.append(Path(str(item.data(Qt.ItemDataRole.UserRole))))
         return paths
 
     def _read_pixmap(self, path: Path | None) -> tuple[QPixmap | None, tuple[int, int] | None, str | None]:
@@ -3330,6 +3340,9 @@ class MainWindow(QMainWindow):
         self.preview_strip_layout.setStretch(0, 1 if show_sides else 0)
         self.preview_strip_layout.setStretch(1, 2)
         self.preview_strip_layout.setStretch(2, 1 if show_sides else 0)
+        # Visibility and stretch changes reach the label geometry only on a layout pass, and
+        # the sizes read below must already reflect them.
+        self.preview_strip_layout.activate()
 
         target_size = self.preview_image_label.size()
         if target_size.width() <= 1 or target_size.height() <= 1:
@@ -3337,45 +3350,34 @@ class MainWindow(QMainWindow):
 
         scaled = self._preview_original_pixmap.scaled(
             target_size,
-            Qt.KeepAspectRatio,
-            Qt.SmoothTransformation,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
         )
         self.preview_image_label.setPixmap(scaled)
 
-        if show_sides:
-            side_target_w = max(1, int(scaled.width() * 0.5))
-            side_target_h = max(1, int(scaled.height() * 0.5))
-
-            if self._preview_prev_pixmap is not None:
-                prev_scaled = self._preview_prev_pixmap.scaled(
-                    side_target_w,
-                    side_target_h,
-                    Qt.KeepAspectRatio,
-                    Qt.SmoothTransformation,
-                )
-                self.preview_prev_label.setPixmap(self._dim_pixmap(prev_scaled, alpha=95))
-                self.preview_prev_label.setText("")
-            else:
-                self.preview_prev_label.setPixmap(QPixmap())
-                self.preview_prev_label.setText("")
-
-            if self._preview_next_pixmap is not None:
-                next_scaled = self._preview_next_pixmap.scaled(
-                    side_target_w,
-                    side_target_h,
-                    Qt.KeepAspectRatio,
-                    Qt.SmoothTransformation,
-                )
-                self.preview_next_label.setPixmap(self._dim_pixmap(next_scaled, alpha=95))
-                self.preview_next_label.setText("")
-            else:
-                self.preview_next_label.setPixmap(QPixmap())
-                self.preview_next_label.setText("")
-        else:
-            self.preview_prev_label.setPixmap(QPixmap())
-            self.preview_prev_label.setText("")
-            self.preview_next_label.setPixmap(QPixmap())
-            self.preview_next_label.setText("")
+        side_max_height = max(1, round(SIDE_PREVIEW_SCALE * scaled.height()))
+        side_max_area = SIDE_PREVIEW_SCALE**2 * scaled.width() * scaled.height()
+        for side_label, side_pixmap in (
+            (self.preview_prev_label, self._preview_prev_pixmap),
+            (self.preview_next_label, self._preview_next_pixmap),
+        ):
+            side_label.setText("")
+            if not show_sides or side_pixmap is None or side_pixmap.isNull():
+                side_label.setPixmap(QPixmap())
+                continue
+            # The height cap alone would let a neighbor wider than the selected image outgrow
+            # it, and the area cap alone would let a narrower one stand as tall.
+            area_factor = (side_max_area / (side_pixmap.width() * side_pixmap.height())) ** 0.5
+            side_bounds = QSize(
+                max(1, round(side_pixmap.width() * area_factor)),
+                max(1, round(side_pixmap.height() * area_factor)),
+            ).boundedTo(QSize(max(1, side_label.contentsRect().width()), side_max_height))
+            side_scaled = side_pixmap.scaled(
+                side_bounds,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            side_label.setPixmap(self._dim_pixmap(side_scaled, alpha=95))
 
     def _clear_preview(self, message: str) -> None:
         self._preview_context = None
@@ -3395,7 +3397,7 @@ class MainWindow(QMainWindow):
 
     def _dim_pixmap(self, pixmap: QPixmap, alpha: int = 95) -> QPixmap:
         dimmed = QPixmap(pixmap.size())
-        dimmed.fill(Qt.transparent)
+        dimmed.fill(Qt.GlobalColor.transparent)
         painter = QPainter(dimmed)
         painter.drawPixmap(0, 0, pixmap)
         painter.fillRect(dimmed.rect(), QColor(0, 0, 0, alpha))
