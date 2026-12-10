@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1
+
+Changes since 1.2.0.
+
+### Discovered
+
+- Added **Move to Trash** to the Discovered context menu. It acts on the whole selection when the clicked image is selected, otherwise on the clicked image alone. Files that cannot be trashed are reported and stay in the list.
+- The previous and next images shown beside the preview are larger, up to 70% of the selected image's height and area instead of half its size.
+
 ## 1.2.0
 
 Changes since 1.1.1.
@@ -11,6 +20,11 @@ Changes since 1.1.1.
 - Improved portrait grouping with checks for rotated faces, conservative identity matching, and color matching for frames without recognized faces. Color matching also provides a fallback when face recognition is unavailable.
 - Improved sequence continuity using subject movement, framing, palette, and tone. Similar subject palettes stay together, and consecutive parts of a gradual progression can be joined in General and Animation modes.
 - Expanded the feature cache to retain thumbnails and face descriptions for reuse when images have not changed. Existing visual features are recalculated on the first sorting run after upgrading.
+
+### Folders
+
+- **Load Folder** now starts in your Downloads folder, or your home folder if Downloads is unavailable. The saved starting folder setting has been removed.
+- Advanced Dedupe source folders and Set Analysis folders are no longer remembered between sessions.
 
 ### Fixes
 

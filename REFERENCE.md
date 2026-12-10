@@ -1,6 +1,6 @@
-# Image Sequencer - Technical Reference (v1.2.0)
+# Image Sequencer - Technical Reference (v1.2.1)
 
-This document describes the current implementation and runtime behavior through v1.2.0, with special emphasis on the app's four major functional pillars:
+This document describes the current implementation and runtime behavior through v1.2.1, with special emphasis on the app's four major functional pillars:
 
 1. **Sequence preparation and safe batch rename**,
 2. **Duplicate analysis and cleanup through Deduplicate + Advanced Dedupe**,

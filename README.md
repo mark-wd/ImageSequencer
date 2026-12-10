@@ -6,6 +6,8 @@ Turn a folder full of images into an ordered collection. Arrange pictures, renam
 
 Made for photo books, animation frames, reference boards, comics, scans, and any image folder that needs sorting. Free, open source, and local: your images stay on your drives.
 
+See the [changelog](CHANGELOG.md) for what's new in 1.2.1.
+
 ## The tools
 
 - **Sequence & Rename** — Drag thumbnails into the order you want, choose a base name and numbering, and preview the filenames before renaming. **Guess base name** can suggest a name to start from.
@@ -53,7 +55,7 @@ python -m PyInstaller --noconfirm --clean --windowed --name ImageSequencer --ico
 
 The app is built into `dist\ImageSequencer\`. Distribute that whole folder.
 
-GitHub Actions runs the tests and the same build on every push.
+GitHub Actions runs the tests and the same build on every push. Pushing a version tag such as `v1.2.1` also publishes the zipped build as a GitHub release.
 
 Settings and `startup-error.log` are stored in `%LOCALAPPDATA%\ImageSequencer\` on Windows, `~/Library/Application Support/ImageSequencer/` on macOS, and `${XDG_CONFIG_HOME:-~/.config}/ImageSequencer/` on Linux.
 
